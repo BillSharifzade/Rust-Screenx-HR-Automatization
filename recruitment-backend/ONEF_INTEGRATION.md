@@ -69,10 +69,10 @@ New sources get the next number; an existing number never changes meaning. 1F sh
 Applications left on job.koinotinav.tj come as the same event once the AI has graded them, with these differences:
 - `source` is `2`.
 - `candidate.telegram_id` is `null` unless the applicant also used the bot.
-- `candidate.city` and `candidate.about` are added. `about` is the text from the site form.
-- `vacancy_id` is `0` for a general application not tied to a vacancy.
+- `candidate.city` and `candidate.about` are added: what the applicant typed into that application's site form. They are left out when the form field was empty.
+- `vacancy_id` is the job site vacancy number, whether or not 1F has linked it (`ExternalVacancyId`). It is `0` for a general application not tied to a vacancy.
 
-An application is sent only once 1F knows its vacancy, meaning the vacancy appears in `getVacancies` with `ExternalVacancyId` equal to the job site number. Until then it waits and goes out automatically after 1F links the vacancy. If 1F does not accept an event (non-2xx, or `"success": false`), it is retried every 15 minutes, up to 12 times.
+Each application is sent once. If no 1F server accepts it (non-2xx, or `"success": false`), it is retried every 15 minutes, up to 12 times.
 
 ### 2.2 New Message (`new_message`)
 Triggered when a candidate sends a message via the Telegram bot.

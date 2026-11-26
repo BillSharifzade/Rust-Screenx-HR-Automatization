@@ -90,10 +90,10 @@ impl PortalApplicationService {
 
     /// Sends graded, not yet delivered applications to 1F, oldest first.
     ///
-    /// 1F rejects an application whose vacancy it does not know ("Задача 0 не
-    /// существует"), so one waits until 1F's catalogue (`onef_vacancies`, synced
-    /// every few minutes) links its vacancy, then goes out on the next pass.
-    /// Without a fresh catalogue everything is tried as is.
+    /// Every application goes out, whether or not 1F has linked its vacancy:
+    /// 1F takes those too, general applications (`vacancy_id` 0) included.
+    /// Holding them until the vacancy appeared in `onef_vacancies` kept 53 of 55
+    /// from ever reaching 1F, since only a handful of vacancies are linked there.
     pub async fn forward_to_onef(&self) -> Result<ForwardReport> {
         let mut report = ForwardReport::default();
         if !self.onef.is_enabled() {
@@ -104,7 +104,8 @@ impl PortalApplicationService {
                 k.response_id, k.vacancy_id, r.vacancy_title, k.application_created_at, \
                 r.ai_grade, r.ai_comment, c.id AS candidate_id, c.telegram_id, c.name, c.email, \
                 c.phone, c.dob, c.cv_url, \
-                c.profile_data->>'city' AS city, c.profile_data->>'about' AS about \
+                COALESCE(k.city, c.profile_data->>'city') AS city, \
+                COALESCE(k.about, c.profile_data->>'about') AS about \
              FROM koinotinav_applications k \
              JOIN responses r ON r.id = k.response_id \
              JOIN candidates c ON c.id = r.candidate_id \
@@ -112,12 +113,9 @@ impl PortalApplicationService {
                AND k.onef_attempts < $1 \
                AND (k.onef_last_attempt_at IS NULL \
                     OR k.onef_last_attempt_at < NOW() - make_interval(mins => $2)) \
+               AND k.form_saved \
                AND (r.ai_graded_at IS NOT NULL \
                     OR k.imported_at < NOW() - make_interval(mins => $3)) \
-               AND (NOT EXISTS (SELECT 1 FROM onef_vacancies \
-                                WHERE last_seen_at > NOW() - INTERVAL '1 day') \
-                    OR EXISTS (SELECT 1 FROM onef_vacancies o \
-                               WHERE o.is_active AND o.external_vacancy_id = k.vacancy_id::text)) \
              ORDER BY k.response_id, k.application_created_at",
         )
         .bind(ONEF_MAX_ATTEMPTS)
@@ -193,7 +191,56 @@ impl PortalApplicationService {
         }
     }
 
+    /// Fills in the form fields of applications imported before they were kept
+    /// per application. Reads the board's whole application list once; a no-op
+    /// afterwards. An application the board no longer has keeps what the
+    /// candidate's profile holds.
+    async fn backfill_forms(&self) -> Result<()> {
+        let missing: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM koinotinav_applications WHERE NOT form_saved",
+        )
+        .fetch_one(&self.pool)
+        .await?;
+        if missing == 0 {
+            return Ok(());
+        }
+        let applications = self.board.fetch_applications(None).await?;
+        let mut tx = self.pool.begin().await?;
+        for app in &applications {
+            sqlx::query(
+                "UPDATE koinotinav_applications SET city = $2, about = $3, form_saved = TRUE \
+                 WHERE application_id = $1 AND NOT form_saved",
+            )
+            .bind(app.id)
+            .bind(clean(&app.city))
+            .bind(clean_text(&app.about))
+            .execute(&mut *tx)
+            .await?;
+        }
+        let gone = sqlx::query(
+            "UPDATE koinotinav_applications k SET \
+                city = c.profile_data->>'city', about = c.profile_data->>'about', form_saved = TRUE \
+             FROM candidates c WHERE c.id = k.candidate_id AND NOT k.form_saved",
+        )
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        sqlx::query("UPDATE koinotinav_applications SET form_saved = TRUE WHERE NOT form_saved")
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        tracing::info!(
+            "Job board application forms backfilled: {} missing, {} not on the board any more",
+            missing,
+            gone
+        );
+        Ok(())
+    }
+
     pub async fn sync(&self) -> Result<SyncReport> {
+        if let Err(e) = self.backfill_forms().await {
+            tracing::warn!("Job board application forms not backfilled: {}", e);
+        }
         let newest: Option<DateTime<Utc>> =
             sqlx::query_scalar("SELECT MAX(application_created_at) FROM koinotinav_applications")
                 .fetch_one(&self.pool)
@@ -240,6 +287,8 @@ impl PortalApplicationService {
             .birthdate
             .as_deref()
             .and_then(|d| NaiveDate::parse_from_str(d.get(..10).unwrap_or(d), "%Y-%m-%d").ok());
+        let city = clean(&app.city);
+        let about = clean_text(&app.about);
         let received = received_at(app);
         let (vacancy_id, vacancy_title) = match &app.vacancy {
             Some(v) => (v.id, clean(&v.title)),
@@ -266,11 +315,14 @@ impl PortalApplicationService {
 
         let candidate_id = match existing {
             Some(id) => {
-                // The CV sent with this application is the most recent one.
+                // The CV, city and "about" sent with this application are the
+                // most recent ones.
                 sqlx::query(
                     "UPDATE candidates SET cv_url = COALESCE($2, cv_url), \
                      phone = COALESCE(phone, $3), dob = COALESCE(dob, $4), \
                      vacancy_id = CASE WHEN $5 > 0 THEN $5 ELSE vacancy_id END, \
+                     profile_data = COALESCE(profile_data, '{}'::jsonb) \
+                         || jsonb_strip_nulls(jsonb_build_object('city', $6::text, 'about', $7::text)), \
                      updated_at = NOW() WHERE id = $1",
                 )
                 .bind(id)
@@ -278,6 +330,8 @@ impl PortalApplicationService {
                 .bind(&phone)
                 .bind(dob)
                 .bind(vacancy_id)
+                .bind(&city)
+                .bind(&about)
                 .execute(&mut *tx)
                 .await?;
                 id
@@ -287,8 +341,8 @@ impl PortalApplicationService {
                     "source": "job.koinotinav.tj",
                     "portal_application_id": app.id,
                     "form": app.source,
-                    "city": app.city,
-                    "about": app.about,
+                    "city": city,
+                    "about": about,
                     "locale": app.locale,
                     "consent": app.consent,
                 });
@@ -339,14 +393,17 @@ impl PortalApplicationService {
 
         sqlx::query(
             "INSERT INTO koinotinav_applications \
-             (application_id, candidate_id, response_id, vacancy_id, application_created_at) \
-             VALUES ($1, $2, $3, $4, $5)",
+             (application_id, candidate_id, response_id, vacancy_id, application_created_at, \
+              city, about, form_saved) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, TRUE)",
         )
         .bind(app.id)
         .bind(candidate_id)
         .bind(response_id)
         .bind(vacancy_id)
         .bind(received)
+        .bind(&city)
+        .bind(&about)
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -387,6 +444,11 @@ fn clean(value: &Option<String>) -> Option<String> {
         .as_deref()
         .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
         .filter(|s| !s.is_empty())
+}
+
+/// Like `clean`, but keeps the line breaks of free text.
+fn clean_text(value: &Option<String>) -> Option<String> {
+    value.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
 }
 
 fn received_at(app: &PortalApplication) -> DateTime<Utc> {
