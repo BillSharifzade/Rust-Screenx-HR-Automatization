@@ -124,6 +124,19 @@ impl CandidateService {
         Ok(candidate)
     }
 
+    /// Stores the city the candidate gave in `profile_data.city`.
+    pub async fn set_city(&self, id: uuid::Uuid, city: &str) -> Result<()> {
+        sqlx::query(
+            "UPDATE candidates SET profile_data = COALESCE(profile_data, '{}'::jsonb) \
+             || jsonb_build_object('city', $2::text), updated_at = NOW() WHERE id = $1",
+        )
+        .bind(id)
+        .bind(city)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
     pub async fn update_cv(&self, id: uuid::Uuid, cv_url: String) -> Result<Candidate> {
         let candidate = sqlx::query_as!(
             Candidate,

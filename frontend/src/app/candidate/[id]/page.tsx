@@ -13,6 +13,15 @@ import { LanguageToggle } from "@/components/language-toggle"
 import { VacanciesTab } from "@/components/VacanciesTab"
 import { ExternalVacancy } from "@/types/api"
 import { useTranslation } from "@/lib/i18n-context"
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
+import { Input } from "@/components/ui/input"
+import { Button } from "@/components/ui/button"
+
+/** The city the candidate gave, if any (`profile_data.city`). */
+function candidateCity(candidate: any): string {
+    const city = candidate?.profile_data?.city
+    return typeof city === "string" ? city.trim() : ""
+}
 
 export default function CandidateProfilePage() {
     const { t } = useTranslation()
@@ -21,6 +30,11 @@ export default function CandidateProfilePage() {
     const [loading, setLoading] = useState(true)
     const [error, setError] = useState<string | null>(null)
     const [activeTab, setActiveTab] = useState<'profile' | 'vacancies'>('profile')
+    // Candidates who registered before the form asked for a city give it on
+    // their next application; it is saved to their profile and sent to 1F.
+    const [cityFor, setCityFor] = useState<ExternalVacancy | null>(null)
+    const [cityInput, setCityInput] = useState("")
+    const [cityError, setCityError] = useState(false)
 
     useEffect(() => {
         const fetchCandidate = async () => {
@@ -48,7 +62,28 @@ export default function CandidateProfilePage() {
         }
     }, [params.id])
 
-    const handleApplyVacancy = async (vacancy: ExternalVacancy) => {
+    const handleApplyVacancy = (vacancy: ExternalVacancy) => {
+        if (!candidateCity(candidate)) {
+            setCityInput("")
+            setCityError(false)
+            setCityFor(vacancy)
+            return
+        }
+        applyForVacancy(vacancy)
+    }
+
+    const submitCity = () => {
+        const city = cityInput.trim().replace(/\s+/g, " ")
+        if (city.length < 2 || !cityFor) {
+            setCityError(true)
+            return
+        }
+        const vacancy = cityFor
+        setCityFor(null)
+        applyForVacancy(vacancy, city)
+    }
+
+    const applyForVacancy = async (vacancy: ExternalVacancy, city?: string) => {
         try {
             const apiUrl = process.env.NEXT_PUBLIC_API_URL || ""
             const response = await fetch(`${apiUrl}/api/candidate/apply`, {
@@ -58,9 +93,15 @@ export default function CandidateProfilePage() {
                     candidate_id: candidate.id,
                     vacancy_id: vacancy.id,
                     // Send vacancy name for 1F integration
-                    vacancy_name: vacancy.title.replace(/<[^>]*>?/gm, "")
+                    vacancy_name: vacancy.title.replace(/<[^>]*>?/gm, ""),
+                    ...(city ? { city } : {}),
                 })
             })
+
+            // The server stores the city even if the application itself is a duplicate.
+            if (city) {
+                setCandidate((c: any) => ({ ...c, profile_data: { ...(c?.profile_data || {}), city } }))
+            }
 
             // If it's a conflict (409) or bad request (400) specifically for duplicates?
             // Backend currently returns 500/Internal on constraint violation usually if not handled.
@@ -137,6 +178,37 @@ export default function CandidateProfilePage() {
                     <VacanciesTab onSelectVacancy={handleApplyVacancy} selectButtonText={t('candidate_profile.apply_btn')} />
                 </div>
             )}
+
+            <Dialog open={cityFor !== null} onOpenChange={(open) => { if (!open) setCityFor(null) }}>
+                <DialogContent className="sm:max-w-sm">
+                    <DialogHeader>
+                        <DialogTitle>{t('candidate_profile.city_prompt_title')}</DialogTitle>
+                        <DialogDescription>{t('candidate_profile.city_prompt_desc')}</DialogDescription>
+                    </DialogHeader>
+                    <form
+                        className="space-y-2"
+                        onSubmit={(e) => { e.preventDefault(); submitCity() }}
+                    >
+                        <label htmlFor="apply-city" className="sr-only">{t('registration.city')}</label>
+                        <Input
+                            id="apply-city"
+                            autoFocus
+                            autoComplete="address-level2"
+                            placeholder={t('registration.city_placeholder')}
+                            value={cityInput}
+                            onChange={(e) => { setCityInput(e.target.value); setCityError(false) }}
+                            aria-invalid={cityError}
+                            className="h-11"
+                        />
+                        {cityError && (
+                            <p className="text-xs text-destructive">{t('registration.city_required')}</p>
+                        )}
+                        <DialogFooter className="pt-2">
+                            <Button type="submit" className="w-full h-11">{t('candidate_profile.city_prompt_submit')}</Button>
+                        </DialogFooter>
+                    </form>
+                </DialogContent>
+            </Dialog>
 
             {/* Subtle credit */}
             <a

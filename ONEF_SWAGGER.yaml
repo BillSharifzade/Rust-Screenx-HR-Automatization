@@ -1389,7 +1389,10 @@ components:
               type: string
             city:
               type: string
-              description: Job site applications only.
+              description: |
+                The city the candidate gave: in the bot's registration form, or in the
+                job site form. Left out when they gave none (bot candidates who
+                registered before 2026-11-26 give it on their next application).
             about:
               type: string
               description: Job site applications only. What the candidate wrote about themselves.

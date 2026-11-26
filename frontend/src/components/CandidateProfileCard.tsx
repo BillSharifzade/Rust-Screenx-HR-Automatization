@@ -1,7 +1,7 @@
 "use client"
 
 import { useState, useRef } from "react"
-import { User, Mail, Phone, Calendar, Upload, FileText, AtSign, Loader2, PlayCircle, Clock, HelpCircle, ListChecks, History, CheckCircle2, XCircle, AlertCircle } from "lucide-react"
+import { User, Mail, Phone, MapPin, Calendar, Upload, FileText, AtSign, Loader2, PlayCircle, Clock, HelpCircle, ListChecks, History, CheckCircle2, XCircle, AlertCircle } from "lucide-react"
 import { format } from "date-fns"
 import { ru as localeRu, enUS as localeEn } from "date-fns/locale"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
@@ -403,6 +403,12 @@ export function CandidateProfileCard({ candidate, onCvUpdated, isPublicView = fa
                             <Phone className="h-4 w-4 text-primary" />
                             <span className="text-foreground">{candidate.phone || t('candidate_profile.not_provided')}</span>
                         </div>
+                        {typeof candidate.profile_data?.city === "string" && candidate.profile_data.city.trim() && (
+                            <div className="flex items-center gap-3 p-2 rounded-lg bg-muted/50">
+                                <MapPin className="h-4 w-4 text-primary" />
+                                <span className="text-foreground">{candidate.profile_data.city}</span>
+                            </div>
+                        )}
                         {candidate.dob && (
                             <div className="flex items-center gap-3 p-2 rounded-lg bg-muted/50">
                                 <Cake className="h-4 w-4 text-primary" />

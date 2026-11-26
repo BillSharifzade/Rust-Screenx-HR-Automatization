@@ -46,6 +46,8 @@ pub struct OneFCandidateInfo {
     pub ai_rating: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ai_comment: Option<String>,
+    /// The city the candidate gave: in the bot's registration form, or in the
+    /// job site form. Left out when they gave none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub city: Option<String>,
     /// What the candidate wrote about themselves in the job site form.
@@ -149,6 +151,7 @@ impl OneFService {
         cv_url: Option<String>,
         ai_rating: Option<i32>,
         ai_comment: Option<String>,
+        city: Option<String>,
     ) -> Result<(), String> {
         if self.base_urls.is_empty() {
             return Ok(());
@@ -187,7 +190,7 @@ impl OneFService {
                 cv_url: full_cv_url,
                 ai_rating,
                 ai_comment,
-                city: None,
+                city: city.filter(|c| !c.trim().is_empty()),
                 about: None,
             },
             applied_at: chrono::Utc::now().to_rfc3339(),
@@ -492,8 +495,9 @@ mod tests {
         let bot = payload(Some(123456789), SOURCE_TELEGRAM);
         assert_eq!(bot["requestBody"]["source"], 1);
         assert_eq!(bot["requestBody"]["candidate"]["telegram_id"], 123456789);
-        // Unchanged for the bot: no site-only keys.
+        // No city given: the key is left out rather than sent empty.
         assert!(bot["requestBody"]["candidate"].get("city").is_none());
+        assert!(bot["requestBody"]["candidate"].get("about").is_none());
 
         let site = payload(None, SOURCE_JOB_SITE);
         assert_eq!(site["requestBody"]["source"], 2);

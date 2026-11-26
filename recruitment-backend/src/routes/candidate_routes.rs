@@ -25,6 +25,22 @@ pub struct ApplyVacancyRequest {
     
     pub vacancy_id: i64,
     pub vacancy_name: Option<String>,
+    /// Asked of a candidate who registered before the bot form had a city field.
+    pub city: Option<String>,
+}
+
+/// A city as typed, with runs of whitespace collapsed; `None` when blank.
+fn clean_city(value: &str) -> Option<String> {
+    let city = value.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!city.is_empty()).then_some(city)
+}
+
+/// `profile_data.city`, where the bot form and the job site import keep it.
+fn profile_city(profile_data: Option<&serde_json::Value>) -> Option<String> {
+    profile_data
+        .and_then(|p| p.get("city"))
+        .and_then(|c| c.as_str())
+        .and_then(clean_city)
 }
 
 pub(crate) async fn save_cv_file(filename: &str, data: &bytes::Bytes) -> Result<String> {
@@ -175,6 +191,7 @@ pub async fn register_candidate(
     let mut cv_url = None;
     let mut dob = None;
     let mut vacancy_id = None;
+    let mut city = None;
 
     while let Some(field) = multipart.next_field().await.map_err(|e| {
         tracing::error!("Failed to get next field: {}", e);
@@ -186,6 +203,7 @@ pub async fn register_candidate(
             "name" => name = field.text().await.unwrap_or_default(),
             "email" => email = field.text().await.unwrap_or_default(),
             "phone" => phone = Some(field.text().await.unwrap_or_default()),
+            "city" => city = clean_city(&field.text().await.unwrap_or_default()),
             "telegram_id" => {
                 let id_str = field.text().await.unwrap_or_default();
                 if let Ok(id) = id_str.parse::<i64>() {
@@ -242,6 +260,17 @@ pub async fn register_candidate(
         crate::error::Error::BadRequest("telegram_id is required".into())
     })?;
 
+    // The form sends the city both as its own field and inside profile_data.
+    let city = city.or_else(|| profile_city(profile_data.as_ref()));
+    if let Some(ref c) = city {
+        let mut data = match profile_data.take() {
+            Some(serde_json::Value::Object(map)) => map,
+            _ => serde_json::Map::new(),
+        };
+        data.insert("city".into(), serde_json::Value::String(c.clone()));
+        profile_data = Some(serde_json::Value::Object(data));
+    }
+
     let candidate = state.candidate_service.create_candidate(
         Some(telegram_id),
         name.clone(),
@@ -269,6 +298,7 @@ pub async fn register_candidate(
         let c_dob = dob;
         let c_cv = cv_url;
         let c_telegram_id = telegram_id;
+        let c_city = city;
 
         tokio::spawn(async move {
             let mut cv_text = String::new();
@@ -312,6 +342,7 @@ pub async fn register_candidate(
                 c_cv,
                 ai_rating,
                 ai_comment,
+                c_city,
             ).await;
         });
     }
@@ -389,6 +420,13 @@ pub async fn apply_for_vacancy(
         crate::error::Error::BadRequest("Candidate must have telegram_id".into())
     })?;
 
+    let given_city = payload.city.as_deref().and_then(clean_city);
+    if let Some(ref c) = given_city {
+        state.candidate_service.set_city(candidate.id, c).await
+            .map_err(|e| crate::error::Error::Internal(e.to_string()))?;
+    }
+    let c_city = given_city.or_else(|| profile_city(candidate.profile_data.as_ref()));
+
     let application = state.candidate_service.apply_to_vacancy(candidate.id, payload.vacancy_id).await
         .map_err(|e| crate::error::Error::Internal(e.to_string()))?;
     
@@ -450,6 +488,7 @@ pub async fn apply_for_vacancy(
             c_cv,
             ai_rating,
             ai_comment,
+            c_city,
         ).await;
     });
 
@@ -618,4 +657,20 @@ pub async fn delete_candidate(
         crate::error::Error::Internal(e.to_string())
     })?;
     Ok(axum::http::StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+mod city_tests {
+    use super::*;
+
+    #[test]
+    fn city_is_trimmed_and_blank_means_none() {
+        assert_eq!(clean_city("  г.  Душанбе \n"), Some("г. Душанбе".into()));
+        assert_eq!(clean_city("   "), None);
+        let profile = serde_json::json!({"city": " Худжанд ", "telegram_username": "x"});
+        assert_eq!(profile_city(Some(&profile)), Some("Худжанд".into()));
+        assert_eq!(profile_city(Some(&serde_json::json!({"city": ""}))), None);
+        assert_eq!(profile_city(Some(&serde_json::json!({"city": 5}))), None);
+        assert_eq!(profile_city(None), None);
+    }
 }

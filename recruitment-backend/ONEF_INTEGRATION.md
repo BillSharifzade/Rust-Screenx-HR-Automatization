@@ -66,10 +66,12 @@ Triggered when a candidate applies for a vacancy (internal or external).
 
 New sources get the next number; an existing number never changes meaning. 1F should treat an unknown number as "other" rather than reject the event.
 
+`candidate.city` is the city the candidate gave. The bot's registration form asks for it, and bot candidates who registered before 2026-11-26 are asked once on their next application. It is left out when the candidate gave none.
+
 Applications left on job.koinotinav.tj come as the same event once the AI has graded them, with these differences:
 - `source` is `2`.
 - `candidate.telegram_id` is `null` unless the applicant also used the bot.
-- `candidate.city` and `candidate.about` are added: what the applicant typed into that application's site form. They are left out when the form field was empty.
+- `candidate.city` and `candidate.about` come from that application's site form. They are left out when the form field was empty.
 - `vacancy_id` is the job site vacancy number, whether or not 1F has linked it (`ExternalVacancyId`). It is `0` for a general application not tied to a vacancy.
 
 Each application is sent once. If no 1F server accepts it (non-2xx, or `"success": false`), it is retried every 15 minutes, up to 12 times.

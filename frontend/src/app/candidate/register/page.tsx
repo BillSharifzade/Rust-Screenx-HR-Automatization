@@ -6,7 +6,7 @@ import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import * as z from 'zod';
 import { toast } from 'sonner';
-import { Upload, User, Mail, Phone, FileText, CalendarIcon, Briefcase, Check, ChevronsUpDown } from 'lucide-react';
+import { Upload, User, Mail, Phone, MapPin, FileText, CalendarIcon, Briefcase, Check, ChevronsUpDown } from 'lucide-react';
 import { motion } from 'framer-motion';
 import { format } from 'date-fns';
 import { useQuery } from '@tanstack/react-query';
@@ -30,6 +30,7 @@ const formSchema = z.object({
     name: z.string().min(2, 'Name must be at least 2 characters'),
     email: z.string().email('Invalid email address'),
     phone: z.string().min(5, 'Phone number is required'),
+    city: z.string().trim().min(2, 'City is required'),
     vacancy_id: z.number().int().min(1, 'Please select a vacancy'),
 });
 
@@ -63,6 +64,7 @@ export default function RegisterPage() {
             name: '',
             email: '',
             phone: '',
+            city: '',
         },
     });
 
@@ -209,6 +211,8 @@ export default function RegisterPage() {
             formData.append('name', values.name);
             formData.append('email', values.email);
             if (values.phone) formData.append('phone', values.phone);
+            const city = values.city.trim().replace(/\s+/g, ' ');
+            formData.append('city', city);
 
             const tid = telegramData?.id?.toString();
             if (tid) {
@@ -221,6 +225,7 @@ export default function RegisterPage() {
 
             const profileData = JSON.stringify({
                 telegram_username: telegramData?.username,
+                city,
                 registration_date: new Date().toISOString(),
             });
             formData.append('profile_data', profileData);
@@ -339,6 +344,23 @@ export default function RegisterPage() {
                                     </div>
                                     {form.formState.errors.phone && (
                                         <p className="text-xs text-destructive">{form.formState.errors.phone.message}</p>
+                                    )}
+                                </div>
+
+                                <div className="space-y-2">
+                                    <Label htmlFor="city">{t('registration.city')} <span className="text-destructive">*</span></Label>
+                                    <div className="relative">
+                                        <MapPin className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
+                                        <Input
+                                            id="city"
+                                            placeholder={t('registration.city_placeholder')}
+                                            autoComplete="address-level2"
+                                            className="pl-9 h-11"
+                                            {...form.register('city')}
+                                        />
+                                    </div>
+                                    {form.formState.errors.city && (
+                                        <p className="text-xs text-destructive">{t('registration.city_required')}</p>
                                     )}
                                 </div>
 
