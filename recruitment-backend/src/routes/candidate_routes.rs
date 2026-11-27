@@ -43,6 +43,29 @@ fn profile_city(profile_data: Option<&serde_json::Value>) -> Option<String> {
         .and_then(clean_city)
 }
 
+/// Keeps a CV uploaded through the bot as a new version of the candidate's CV.
+async fn add_cv_version(
+    state: &AppState,
+    candidate_id: uuid::Uuid,
+    cv_url: &str,
+    file_name: Option<&str>,
+) -> Result<()> {
+    let mut conn = state.pool.acquire().await?;
+    crate::services::cv_history::add(
+        &mut conn,
+        candidate_id,
+        crate::services::cv_history::NewCv {
+            cv_url,
+            file_name,
+            source: crate::services::cv_history::FROM_TELEGRAM,
+            application_id: None,
+            uploaded_at: chrono::Utc::now(),
+        },
+    )
+    .await?;
+    Ok(())
+}
+
 pub(crate) async fn save_cv_file(filename: &str, data: &bytes::Bytes) -> Result<String> {
     let ext = StdPath::new(filename)
         .extension()
@@ -189,6 +212,7 @@ pub async fn register_candidate(
     let mut telegram_id = None;
     let mut profile_data = None;
     let mut cv_url = None;
+    let mut cv_file_name = None;
     let mut dob = None;
     let mut vacancy_id = None;
     let mut city = None;
@@ -231,7 +255,10 @@ pub async fn register_candidate(
 
                 if !data.is_empty() {
                     match save_cv_file(&filename, &data).await {
-                        Ok(path) => cv_url = Some(path),
+                        Ok(path) => {
+                            cv_url = Some(path);
+                            cv_file_name = Some(filename);
+                        }
                         Err(e) => {
                              tracing::error!("CV Save Error: {:?}", e);
                              return Err(e);
@@ -284,6 +311,13 @@ pub async fn register_candidate(
         tracing::error!("Failed to create candidate DB: {}", e);
         e
     })?;
+    if let Some(ref path) = cv_url {
+        // The candidate is saved with this CV already; only its history entry
+        // would be missing, so a failure here does not undo the registration.
+        if let Err(e) = add_cv_version(&state, candidate.id, path, cv_file_name.as_deref()).await {
+            tracing::warn!("CV of candidate {} not added to their CV history: {}", candidate.id, e);
+        }
+    }
 
     if let Some(vid) = vacancy_id {
         let ai_service = state.ai_service.clone();
@@ -370,6 +404,7 @@ pub async fn update_candidate_cv(
     mut multipart: Multipart,
 ) -> Result<impl axum::response::IntoResponse> {
     let mut cv_url = None;
+    let mut cv_file_name = None;
 
     while let Some(field) = multipart.next_field().await.map_err(|e| crate::error::Error::BadRequest(e.to_string()))? {
         if field.name() == Some("cv") {
@@ -379,12 +414,15 @@ pub async fn update_candidate_cv(
             if !data.is_empty() {
                 let path = save_cv_file(&filename, &data).await?;
                 cv_url = Some(path);
+                cv_file_name = Some(filename);
                 break; 
             }
         }
     }
 
     if let Some(path) = cv_url {
+        // The previous CV stays in the history; this one becomes current.
+        add_cv_version(&state, id, &path, cv_file_name.as_deref()).await?;
         let candidate = state.candidate_service.update_cv(id, path).await?;
         Ok(Json(candidate))
     } else {

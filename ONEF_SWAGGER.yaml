@@ -110,6 +110,42 @@ paths:
         '404':
           description: Candidate not found
 
+  /candidates/{id}/cvs:
+    get:
+      summary: Candidate CV History
+      description: |
+        Every CV the candidate uploaded, through the bot or with a job site
+        application, newest first. The first item is current: the CV sent as
+        `cv_url` in `new_application` and returned by `/candidates/{id}`.
+      tags:
+        - Candidates
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: CV versions, newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  candidate_id:
+                    type: string
+                    format: uuid
+                  count:
+                    type: integer
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/OneFCvVersion'
+        '404':
+          description: Candidate not found
+
   /candidates/{id}/status:
     post:
       summary: Update Candidate Status
@@ -1220,6 +1256,32 @@ components:
         source:
           type: string
         created_at:
+          type: string
+          format: date-time
+
+    OneFCvVersion:
+      type: object
+      properties:
+        version:
+          type: integer
+          description: 1 is the oldest.
+        current:
+          type: boolean
+        cv_url:
+          type: string
+        file_name:
+          type: string
+          nullable: true
+          description: The file's name when it was uploaded.
+        source:
+          type: string
+          enum: [telegram, job_site, before_history]
+          description: "`before_history` = the CV the candidate had when versions started being kept (2026-11-28)."
+        application_id:
+          type: integer
+          nullable: true
+          description: The job site application the file came with.
+        uploaded_at:
           type: string
           format: date-time
 

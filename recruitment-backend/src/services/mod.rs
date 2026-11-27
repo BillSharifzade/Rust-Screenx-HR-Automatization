@@ -1,5 +1,6 @@
 pub mod ai_service;
 pub mod candidate_service;
+pub mod cv_history;
 pub mod attempt_service;
 pub mod audit_service;
 pub mod embed_service;

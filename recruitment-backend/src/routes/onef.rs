@@ -275,6 +275,42 @@ pub async fn get_candidate(
     Ok(Json(response))
 }
 
+/// `GET /api/onef/candidates/{id}/cvs`: every CV the candidate uploaded,
+/// newest first. The first is current: the one in `cv_url` of `new_application`
+/// and of the candidate.
+pub async fn list_candidate_cvs(
+    State(state): State<AppState>,
+    Path(candidate_id): Path<Uuid>,
+) -> Result<impl IntoResponse> {
+    state.candidate_service.get_candidate(candidate_id).await?
+        .ok_or_else(|| crate::error::Error::NotFound("Candidate not found".into()))?;
+
+    let base = crate::config::get_config().webapp_url.trim_end_matches('/').to_string();
+    let versions = crate::services::cv_history::list(&state.pool, candidate_id).await?;
+    let count = versions.len();
+    let items: Vec<_> = versions
+        .into_iter()
+        .enumerate()
+        .map(|(i, v)| {
+            json!({
+                "version": count - i,
+                "current": i == 0,
+                "cv_url": format!("{}/{}", base, v.cv_url.trim_start_matches('/')),
+                "file_name": v.file_name,
+                "source": v.source,
+                "application_id": v.application_id,
+                "uploaded_at": v.uploaded_at,
+            })
+        })
+        .collect();
+
+    Ok(Json(json!({
+        "candidate_id": candidate_id,
+        "count": count,
+        "items": items,
+    })))
+}
+
 pub async fn get_candidate_attempts(
     State(state): State<AppState>,
     Path(candidate_id): Path<Uuid>,

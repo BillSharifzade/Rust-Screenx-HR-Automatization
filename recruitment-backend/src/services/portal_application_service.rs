@@ -17,6 +17,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::error::Result;
+use crate::services::cv_history::{self, NewCv};
 use crate::services::koinotinav_service::{KoinotinavService, PortalApplication};
 use crate::services::onef_service::{
     OneFApplicationPayload, OneFCandidateInfo, OneFService, SOURCE_JOB_SITE,
@@ -89,6 +90,8 @@ impl PortalApplicationService {
     }
 
     /// Sends graded, not yet delivered applications to 1F, oldest first.
+    /// `cv_url` is the candidate's current CV: the one uploaded last, through
+    /// the bot or with any application (see `cv_history`).
     ///
     /// Every application goes out, whether or not 1F has linked its vacancy:
     /// 1F takes those too, general applications (`vacancy_id` 0) included.
@@ -315,18 +318,17 @@ impl PortalApplicationService {
 
         let candidate_id = match existing {
             Some(id) => {
-                // The CV, city and "about" sent with this application are the
-                // most recent ones.
+                // The city and "about" sent with this application are the most
+                // recent ones. Its CV is added as a version below.
                 sqlx::query(
-                    "UPDATE candidates SET cv_url = COALESCE($2, cv_url), \
-                     phone = COALESCE(phone, $3), dob = COALESCE(dob, $4), \
-                     vacancy_id = CASE WHEN $5 > 0 THEN $5 ELSE vacancy_id END, \
+                    "UPDATE candidates SET \
+                     phone = COALESCE(phone, $2), dob = COALESCE(dob, $3), \
+                     vacancy_id = CASE WHEN $4 > 0 THEN $4 ELSE vacancy_id END, \
                      profile_data = COALESCE(profile_data, '{}'::jsonb) \
-                         || jsonb_strip_nulls(jsonb_build_object('city', $6::text, 'about', $7::text)), \
+                         || jsonb_strip_nulls(jsonb_build_object('city', $5::text, 'about', $6::text)), \
                      updated_at = NOW() WHERE id = $1",
                 )
                 .bind(id)
-                .bind(&cv_url)
                 .bind(&phone)
                 .bind(dob)
                 .bind(vacancy_id)
@@ -363,6 +365,25 @@ impl PortalApplicationService {
             }
         };
 
+        // The file sent with this application is a new version of the
+        // candidate's CV, and the current one unless a newer one was uploaded.
+        // Without a file, the candidate's current CV stays.
+        let mut new_current_cv = false;
+        if let Some(ref url) = cv_url {
+            new_current_cv = cv_history::add(
+                &mut *tx,
+                candidate_id,
+                NewCv {
+                    cv_url: url,
+                    file_name: app.resume.as_ref().and_then(|r| r.name.as_deref()),
+                    source: cv_history::FROM_JOB_SITE,
+                    application_id: Some(app.id),
+                    uploaded_at: received,
+                },
+            )
+            .await?;
+        }
+
         if vacancy_id > 0 {
             sqlx::query(
                 "INSERT INTO candidate_applications (candidate_id, vacancy_id, created_at) \
@@ -376,18 +397,21 @@ impl PortalApplicationService {
         }
 
         // A repeat application to the same vacancy keeps the existing card and
-        // its stage; HR sees it once.
+        // its stage; HR sees it once. One whose CV became the current one is
+        // graded again on it, so the grade sent to 1F matches the CV sent.
         let response_id: Uuid = sqlx::query_scalar(
             "INSERT INTO responses (candidate_id, vacancy_id, vacancy_title, responded_at) \
              VALUES ($1, $2, $3, $4) \
              ON CONFLICT (candidate_id, vacancy_id) \
-             DO UPDATE SET vacancy_title = COALESCE(responses.vacancy_title, EXCLUDED.vacancy_title) \
+             DO UPDATE SET vacancy_title = COALESCE(responses.vacancy_title, EXCLUDED.vacancy_title), \
+                 ai_graded_at = CASE WHEN $5 THEN NULL ELSE responses.ai_graded_at END \
              RETURNING id",
         )
         .bind(candidate_id)
         .bind(vacancy_id)
         .bind(&vacancy_title)
         .bind(received)
+        .bind(new_current_cv)
         .fetch_one(&mut *tx)
         .await?;
 

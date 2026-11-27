@@ -66,6 +66,8 @@ Triggered when a candidate applies for a vacancy (internal or external).
 
 New sources get the next number; an existing number never changes meaning. 1F should treat an unknown number as "other" rather than reject the event.
 
+`candidate.cv_url` is the candidate's current CV: the one they uploaded last, through the bot or with any application on the site. Earlier CVs are kept as versions (`GET /candidates/{id}/cvs`). A site application without a file is sent with the current CV. A repeat application to the same vacancy that brings a new CV is graded again on it, so `ai_rating` and `ai_comment` describe the CV sent.
+
 `candidate.city` is the city the candidate gave. The bot's registration form asks for it, and bot candidates who registered before 2026-11-26 are asked once on their next application. It is left out when the candidate gave none.
 
 Applications left on job.koinotinav.tj come as the same event once the AI has graded them, with these differences:
@@ -195,6 +197,37 @@ Vacancies are meant to be created in 1F, which publishes them with its number as
 #### Get Candidate Details
 *   **Endpoint:** `GET /candidates/{id}`
 *   **Description:** Retrieves full profile information for a specific candidate.
+
+#### CV History
+*   **Endpoint:** `GET /candidates/{id}/cvs`
+*   **Description:** Every CV the candidate uploaded, newest first. The first is current: the one sent as `cv_url`. `source` is `telegram`, `job_site` (with `application_id`, the site application it came with) or `before_history` (the CV the candidate had when versions started being kept on 2026-11-28).
+*   **Response:**
+```json
+{
+  "candidate_id": "uuid",
+  "count": 2,
+  "items": [
+    {
+      "version": 2,
+      "current": true,
+      "cv_url": "https://dchr.koinotinav.com/uploads/cv/5f7275ed-....pdf",
+      "file_name": "CV 2026.pdf",
+      "source": "job_site",
+      "application_id": 58,
+      "uploaded_at": "2026-11-28T09:12:40Z"
+    },
+    {
+      "version": 1,
+      "current": false,
+      "cv_url": "https://dchr.koinotinav.com/uploads/cv/d92776fa-....pdf",
+      "file_name": null,
+      "source": "before_history",
+      "application_id": null,
+      "uploaded_at": "2026-11-23T12:07:42Z"
+    }
+  ]
+}
+```
 
 #### Update Candidate Status
 *   **Endpoint:** `POST /candidates/{id}/status`

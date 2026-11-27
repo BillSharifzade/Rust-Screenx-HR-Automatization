@@ -563,6 +563,10 @@ async fn main() -> anyhow::Result<()> {
             get(routes::onef::get_candidate_attempts),
         )
         .route(
+            "/api/onef/candidates/:id/cvs",
+            get(routes::onef::list_candidate_cvs),
+        )
+        .route(
             "/api/onef/attempts_filter",
             get(routes::onef::list_attempts_filter),
         )
