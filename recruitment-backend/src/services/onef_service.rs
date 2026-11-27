@@ -106,7 +106,75 @@ pub const SOURCE_TELEGRAM: i32 = 1;
 /// Applied on job.koinotinav.tj, imported from its API.
 pub const SOURCE_JOB_SITE: i32 = 2;
 
+/// A vacancy created directly on job.koinotinav.tj, sent so 1F opens a draft
+/// for it (`POST /action/siteVacancy`). Every key is always sent; unknown values
+/// go as `null`. 1F requires `site_vacancy_id` and `title`.
+#[derive(Debug, Clone, Serialize)]
+pub struct OneFSiteVacancy {
+    pub site_vacancy_id: i64,
+    pub title: String,
+    /// Description HTML, as shown on the site.
+    pub content: Option<String>,
+    /// Company and direction names as on the site; HR picks them in 1F when
+    /// they do not match 1F's directory.
+    pub company: Option<String>,
+    pub direction: Option<String>,
+    pub city: Option<String>,
+    pub url: Option<String>,
+    /// UTC, `YYYY-MM-DDTHH:MM:SSZ`.
+    pub created_at: Option<String>,
+    pub created_by_email: Option<String>,
+}
+
+/// 1F's answer to `siteVacancy`. It is always HTTP 200; the outcome is in `status`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SiteVacancyReply {
+    /// A draft was created for it.
+    Created(i64),
+    /// 1F already has a task for this `site_vacancy_id`.
+    Exists(i64),
+    /// `status: "error"`: missing fields, a wrong key, or a failure in 1F.
+    Refused(String),
+}
+
+impl SiteVacancyReply {
+    /// The key was missing or wrong: every other vacancy would fail the same way.
+    pub fn is_unauthorized(&self) -> bool {
+        matches!(self, Self::Refused(e) if {
+            let e = e.to_lowercase();
+            e.contains("unauthorized") || e.contains("forbidden") || e.contains("ключ")
+        })
+    }
+}
+
+/// Reads a `siteVacancy` answer body.
+pub fn parse_site_vacancy_reply(body: &str) -> Result<SiteVacancyReply, String> {
+    let excerpt = || body.chars().take(300).collect::<String>();
+    let v: serde_json::Value =
+        serde_json::from_str(body).map_err(|_| format!("not JSON: {}", excerpt()))?;
+    let task_id = || {
+        let id = v.get("onef_task_id")?;
+        id.as_i64().or_else(|| id.as_str()?.trim().parse().ok())
+    };
+    match v.get("status").and_then(|s| s.as_str()) {
+        Some("created") => task_id()
+            .map(SiteVacancyReply::Created)
+            .ok_or_else(|| format!("\"created\" without onef_task_id: {}", excerpt())),
+        Some("exists") => task_id()
+            .map(SiteVacancyReply::Exists)
+            .ok_or_else(|| format!("\"exists\" without onef_task_id: {}", excerpt())),
+        Some("error") => Ok(SiteVacancyReply::Refused(
+            v.get("error")
+                .and_then(|e| e.as_str())
+                .map(str::to_string)
+                .unwrap_or_else(excerpt),
+        )),
+        _ => Err(format!("unexpected answer: {}", excerpt())),
+    }
+}
+
 const PATH_CANDIDATE_RESPONSE: &str = "/action/candidateResponse";
+const PATH_SITE_VACANCY: &str = "/action/siteVacancy";
 const PATH_POST_TEST_STATUS: &str = "/action/postTestStatus";
 const PATH_RECEIVE_MESSAGE: &str = "/action/receivemessage";
 
@@ -114,6 +182,10 @@ const PATH_RECEIVE_MESSAGE: &str = "/action/receivemessage";
 pub struct OneFService {
     client: Client,
     base_urls: Vec<String>,
+    /// Where `siteVacancy` goes: `ONEF_SITE_VACANCY_URL`, else the first base URL.
+    site_vacancy_url: Option<String>,
+    /// Sent as `X-OneF-Key` (`ONEF_API_KEY`). Without it nothing is sent to `siteVacancy`.
+    api_key: Option<String>,
 }
 
 impl OneFService {
@@ -131,11 +203,54 @@ impl OneFService {
             }
         }
 
-        Self { client, base_urls }
+        let env = |name: &str| {
+            std::env::var(name)
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        };
+        let site_vacancy_url = env("ONEF_SITE_VACANCY_URL")
+            .or_else(|| base_urls.first().map(|base| format!("{}{}", base, PATH_SITE_VACANCY)));
+        let api_key = env("ONEF_API_KEY");
+
+        Self { client, base_urls, site_vacancy_url, api_key }
     }
 
     pub fn is_enabled(&self) -> bool {
         !self.base_urls.is_empty()
+    }
+
+    /// Where `siteVacancy` would be sent, if anywhere.
+    pub fn site_vacancy_url(&self) -> Option<&str> {
+        self.site_vacancy_url.as_deref()
+    }
+
+    /// Site vacancies are mirrored to 1F only with both a URL and a key.
+    pub fn site_vacancy_enabled(&self) -> bool {
+        self.site_vacancy_url.is_some() && self.api_key.is_some()
+    }
+
+    /// Asks 1F to open a draft for a vacancy created on the site. `Err` is a
+    /// transport failure or an answer that is not the agreed shape.
+    pub async fn push_site_vacancy(&self, vacancy: &OneFSiteVacancy) -> Result<SiteVacancyReply, String> {
+        let (Some(url), Some(key)) = (&self.site_vacancy_url, &self.api_key) else {
+            return Err("siteVacancy is not configured (ONEF_API_KEY)".into());
+        };
+        let resp = self
+            .client
+            .post(url)
+            .header("X-OneF-Key", key)
+            .json(vacancy)
+            .send()
+            .await
+            .map_err(|e| format!("{} failed: {}", url, e))?;
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        if !status.is_success() {
+            let excerpt: String = body.chars().take(300).collect();
+            return Err(format!("{} returned {}: {}", url, status, excerpt));
+        }
+        parse_site_vacancy_reply(&body).map_err(|e| format!("{}: {}", url, e))
     }
 
     pub async fn notify_application(
@@ -488,6 +603,46 @@ mod tests {
             },
         })
         .unwrap()
+    }
+
+    #[test]
+    fn site_vacancy_replies_are_read_by_status() {
+        assert_eq!(
+            parse_site_vacancy_reply(r#"{"status": "created", "onef_task_id": 150321}"#),
+            Ok(SiteVacancyReply::Created(150321))
+        );
+        assert_eq!(
+            parse_site_vacancy_reply(r#"{"status": "exists", "onef_task_id": "149271"}"#),
+            Ok(SiteVacancyReply::Exists(149271))
+        );
+        let refused = parse_site_vacancy_reply(r#"{"error":"unauthorized","status":"error"}"#).unwrap();
+        assert_eq!(refused, SiteVacancyReply::Refused("unauthorized".into()));
+        assert!(refused.is_unauthorized());
+        assert!(!SiteVacancyReply::Refused("title is required".into()).is_unauthorized());
+        assert!(parse_site_vacancy_reply(r#"{"status": "created"}"#).is_err());
+        assert!(parse_site_vacancy_reply("<html>502</html>").is_err());
+        assert!(parse_site_vacancy_reply(r#"{"ok": true}"#).is_err());
+    }
+
+    #[test]
+    fn site_vacancy_sends_every_key() {
+        let body = serde_json::to_value(OneFSiteVacancy {
+            site_vacancy_id: 104,
+            title: "Бухгалтер".into(),
+            content: None,
+            company: Some("КОИНОТИ НАВ".into()),
+            direction: None,
+            city: None,
+            url: None,
+            created_at: Some("2026-11-27T09:15:00Z".into()),
+            created_by_email: None,
+        })
+        .unwrap();
+        let keys: Vec<&str> = body.as_object().unwrap().keys().map(String::as_str).collect();
+        for key in ["site_vacancy_id", "title", "content", "company", "direction", "city", "url", "created_at", "created_by_email"] {
+            assert!(keys.contains(&key), "{} missing", key);
+        }
+        assert!(body["created_by_email"].is_null());
     }
 
     #[test]

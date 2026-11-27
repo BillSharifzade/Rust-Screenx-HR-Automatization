@@ -319,6 +319,27 @@ fn fallback_external_id(title: &str, content: &str, payload: &VacancyPayload) ->
     format!("screenx-{}", &hex::encode(hash.finalize())[..16])
 }
 
+/// `GET /api/onef/vacancies/site-sync`: vacancies created directly on the site
+/// and what became of sending them to 1F's `siteVacancy`.
+pub async fn site_vacancy_sync_status(State(state): State<AppState>) -> Result<impl IntoResponse> {
+    let sync = &state.site_vacancy_sync;
+    let items = sync.list().await?;
+    Ok(Json(json!({
+        "enabled": sync.is_enabled(),
+        "target_url": sync.target_url(),
+        "count": items.len(),
+        "linked_count": items.iter().filter(|r| r.linked_at.is_some()).count(),
+        "items": items,
+    })))
+}
+
+/// `POST /api/onef/vacancies/site-sync/run`: one pass now, instead of waiting
+/// for the next scheduled one.
+pub async fn run_site_vacancy_sync(State(state): State<AppState>) -> Result<impl IntoResponse> {
+    let report = state.site_vacancy_sync.run().await?;
+    Ok(Json(report))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

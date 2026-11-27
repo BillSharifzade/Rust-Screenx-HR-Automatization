@@ -138,6 +138,31 @@ Triggered when a grade is manually shared with OneF.
 
 ---
 
+### 2.6 Vacancy Created On The Job Site (`siteVacancy`)
+Vacancies are meant to be created in 1F, which publishes them with its number as `external_id`. One created directly in the job site admin has no 1F number, so the platform sends it to 1F, which opens a draft that HR completes.
+
+- `POST {1F}/action/siteVacancy`, header `X-OneF-Key: <key from 1F>` (platform env `ONEF_API_KEY`). The URL is `ONEF_SITE_VACANCY_URL`, or the first `ONEF_BASE_URLS` entry plus `/action/siteVacancy`. The body is sent bare, not wrapped in `requestBody`.
+- Sent once for every published site vacancy without a 1F number, the ones that existed before included. A pass runs every 5 minutes; `POST /api/onef/vacancies/site-sync/run` runs one now.
+- 1F always answers HTTP 200: `{"status": "created" | "exists", "onef_task_id": N}` or `{"status": "error", "error": "..."}`.
+- On `created` or `exists` the platform writes `onef_task_id` to the site vacancy as its `external_id`. The vacancy then counts as linked and is not sent again.
+- On `error` it is retried every 30 minutes, up to 48 times. A refused key (`unauthorized`) stops the pass and is not counted against the vacancy.
+- `created_by_email` is `null`: the job site API does not say who created a vacancy yet.
+- `GET /api/onef/vacancies/site-sync` lists what was sent and what came back.
+
+```json
+{
+  "site_vacancy_id": 104,
+  "title": "Бухгалтер",
+  "content": "<p>…</p>",
+  "company": "КОИНОТИ НАВ",
+  "direction": "Финансы и бухгалтерия",
+  "city": "Душанбе",
+  "url": "https://job.koinotinav.tj/vacancies/104",
+  "created_at": "2026-11-27T09:15:00Z",
+  "created_by_email": null
+}
+```
+
 ## 3. V2: Dedicated OneF API Endpoints
 
 ### 3.1 Dashboard Stats

@@ -12,7 +12,7 @@ info:
 
     **Platform → 1F.** The platform also pushes events *to* 1F at
     `http://192.168.1.47/app/v1.2/api/publications/action/…`
-    (`candidateResponse`, `postTestStatus`, `receivemessage`). Those payloads are
+    (`candidateResponse`, `postTestStatus`, `receivemessage`, `siteVacancy`). Those payloads are
     documented under the **Webhooks** tag — 1F implements the receiving side, not
     this platform.
 
@@ -557,6 +557,72 @@ paths:
               schema:
                 $ref: '#/components/schemas/OneFExternalVacancyOptions'
 
+  /vacancies/site-sync:
+    get:
+      summary: Site vacancies sent to 1F's siteVacancy
+      description: |
+        Vacancies created directly on job.koinotinav.tj (no 1F number) and what
+        became of each: the task 1F answered with, and whether the site vacancy
+        now carries that number as its `external_id`. See `/action/siteVacancy`.
+      tags:
+        - Vacancies
+      responses:
+        '200':
+          description: Every site vacancy ever sent, newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  enabled:
+                    type: boolean
+                    description: false until the platform has 1F's `X-OneF-Key`.
+                  target_url:
+                    type: string
+                    nullable: true
+                  count:
+                    type: integer
+                  linked_count:
+                    type: integer
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/OneFSiteVacancyRecord'
+
+  /vacancies/site-sync/run:
+    post:
+      summary: Send unlinked site vacancies to 1F now
+      description: |
+        Runs one pass immediately instead of waiting for the next one (every
+        5 minutes). Safe to repeat: 1F answers `exists` for a vacancy it has.
+      tags:
+        - Vacancies
+      responses:
+        '200':
+          description: What the pass did
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  checked:
+                    type: integer
+                    description: Published vacancies on the site.
+                  unlinked:
+                    type: integer
+                    description: Of those, without a 1F number.
+                  created:
+                    type: integer
+                  existed:
+                    type: integer
+                  linked:
+                    type: integer
+                  failed:
+                    type: integer
+                  stopped:
+                    type: string
+                    description: Why the pass stopped early (a refused key, 1F unreachable).
+
   /vacancies/description:
     post:
       summary: Generate AI Vacancy Description
@@ -699,6 +765,60 @@ paths:
       responses:
         '200':
           description: OK
+
+  /action/siteVacancy:
+    post:
+      summary: "[Webhook] Vacancy created directly on the job site"
+      description: |
+        Served by 1F. The platform calls it once for every published vacancy on
+        job.koinotinav.tj that has no 1F number (`external_id`), including those
+        that already existed, so 1F opens a draft that HR completes. The header
+        `X-OneF-Key` carries the key 1F issued (platform env `ONEF_API_KEY`).
+
+        The answer is always HTTP 200; the outcome is in `status`. On `created`
+        or `exists` the platform writes `onef_task_id` to the site vacancy as its
+        `external_id`, so it is never sent again and later updates through
+        `/vacancies/external/update` find it. On `error` it retries every
+        30 minutes, up to 48 times; a refused key stops the pass without counting.
+        Bodies are sent bare, not wrapped in `requestBody`.
+      tags:
+        - Webhooks
+      parameters:
+        - name: X-OneF-Key
+          in: header
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OneFSiteVacancyEvent'
+      responses:
+        '200':
+          description: Outcome in `status`
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    enum: [created, exists, error]
+                  onef_task_id:
+                    type: integer
+                    description: With `created` and `exists`.
+                  error:
+                    type: string
+                    description: With `error`.
+              examples:
+                created:
+                  value: {"status": "created", "onef_task_id": 150321}
+                exists:
+                  value: {"status": "exists", "onef_task_id": 149271}
+                error:
+                  value: {"status": "error", "error": "unauthorized"}
 
   /matching/candidate:
     post:
@@ -1397,6 +1517,91 @@ components:
               type: string
               description: Job site applications only. What the candidate wrote about themselves.
         applied_at:
+          type: string
+          format: date-time
+
+    OneFSiteVacancyEvent:
+      type: object
+      description: Every key is always present; unknown values are `null`.
+      required:
+        - site_vacancy_id
+        - title
+      properties:
+        site_vacancy_id:
+          type: integer
+          example: 104
+        title:
+          type: string
+          example: Бухгалтер
+        content:
+          type: string
+          nullable: true
+          description: Description HTML, as shown on the site.
+        company:
+          type: string
+          nullable: true
+          description: Company name as on the site.
+          example: КОИНОТИ НАВ
+        direction:
+          type: string
+          nullable: true
+          description: The site's category ("Сфера").
+          example: Финансы и бухгалтерия
+        city:
+          type: string
+          nullable: true
+          example: Душанбе
+        url:
+          type: string
+          nullable: true
+          example: https://job.koinotinav.tj/vacancies/104
+        created_at:
+          type: string
+          nullable: true
+          description: UTC, `YYYY-MM-DDTHH:MM:SSZ`.
+          example: "2026-11-27T09:15:00Z"
+        created_by_email:
+          type: string
+          nullable: true
+          description: |
+            Who created the vacancy on the site. The job site API does not expose
+            it yet, so this is `null` until it does.
+
+    OneFSiteVacancyRecord:
+      type: object
+      properties:
+        site_vacancy_id:
+          type: integer
+        title:
+          type: string
+        onef_task_id:
+          type: integer
+          nullable: true
+        onef_status:
+          type: string
+          nullable: true
+          enum: [created, exists]
+        sent_at:
+          type: string
+          format: date-time
+          nullable: true
+        attempts:
+          type: integer
+        linked_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: When the site vacancy got `onef_task_id` as its `external_id`.
+        link_attempts:
+          type: integer
+        last_attempt_at:
+          type: string
+          format: date-time
+          nullable: true
+        last_error:
+          type: string
+          nullable: true
+        first_seen_at:
           type: string
           format: date-time
 

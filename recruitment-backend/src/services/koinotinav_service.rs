@@ -92,6 +92,42 @@ pub struct BoardVacancy {
     pub external_id: Option<String>,
 }
 
+/// A vacancy as listed on the site, with what 1F needs to mirror it
+/// (`POST /action/siteVacancy`).
+#[derive(Debug, Clone, Deserialize)]
+pub struct SiteVacancy {
+    pub id: i64,
+    pub title: Option<String>,
+    pub description_html: Option<String>,
+    pub city: Option<String>,
+    pub company: Option<SiteVacancyRef>,
+    /// "Сфера" on the site, "direction" in 1F.
+    pub category: Option<SiteVacancyRef>,
+    pub url: Option<String>,
+    /// The 1F number, once the vacancy is linked to a 1F task.
+    pub external_id: Option<String>,
+    pub status: Option<String>,
+    pub published_at: Option<String>,
+    pub created_at: Option<String>,
+    /// Who created the vacancy in the site admin. The API does not return it
+    /// yet; read under either name the board may add it as.
+    #[serde(default)]
+    pub created_by_email: Option<String>,
+    #[serde(default)]
+    pub created_by: Option<SiteVacancyAuthor>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SiteVacancyRef {
+    pub id: i64,
+    pub name: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SiteVacancyAuthor {
+    pub email: Option<String>,
+}
+
 /// A candidate's application left on the board (`GET /applications`).
 #[derive(Debug, Clone, Deserialize)]
 pub struct PortalApplication {
@@ -412,6 +448,13 @@ impl KoinotinavService {
             },
         );
         Ok(vacancy)
+    }
+
+    /// Every published vacancy, read live from the board (not the snapshot, which
+    /// leaves out `external_id` and the URL).
+    pub async fn fetch_site_vacancies(&self) -> Result<Vec<SiteVacancy>> {
+        let query = vec![("per_page", PER_PAGE.to_string()), ("status", "published".to_string())];
+        self.get_all_pages("/vacancies", query, false).await
     }
 
     /// Every application received since `since` (all of them when `None`), oldest page first.

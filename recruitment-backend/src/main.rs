@@ -68,6 +68,39 @@ async fn main() -> anyhow::Result<()> {
     }
 
     {
+        let sync = app_state.site_vacancy_sync.clone();
+        if sync.is_enabled() {
+            info!(
+                "Site vacancies without a 1F number are sent to {}",
+                sync.target_url().unwrap_or_default()
+            );
+            tokio::spawn(async move {
+                // Lets the first job board snapshot land before the first pass.
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                loop {
+                    match sync.run().await {
+                        Ok(r) if r.created + r.existed + r.linked + r.failed > 0 || r.stopped.is_some() => info!(
+                            "Site vacancies to 1F: {} unlinked of {}, {} created, {} existed, {} linked, {} failed{}",
+                            r.unlinked,
+                            r.checked,
+                            r.created,
+                            r.existed,
+                            r.linked,
+                            r.failed,
+                            r.stopped.map(|s| format!(" (stopped: {})", s)).unwrap_or_default()
+                        ),
+                        Ok(_) => {}
+                        Err(e) => tracing::warn!("Sending site vacancies to 1F failed: {}", e),
+                    }
+                    tokio::time::sleep(Duration::from_secs(5 * 60)).await;
+                }
+            });
+        } else {
+            info!("ONEF_API_KEY is not set; site vacancies are not sent to 1F");
+        }
+    }
+
+    {
         tokio::spawn(async move {
             loop {
                 let config = get_config();
@@ -294,6 +327,14 @@ async fn main() -> anyhow::Result<()> {
         .route(
             "/api/onef/vacancies/external/options",
             get(routes::external_vacancy::external_vacancy_options),
+        )
+        .route(
+            "/api/onef/vacancies/site-sync",
+            get(routes::external_vacancy::site_vacancy_sync_status),
+        )
+        .route(
+            "/api/onef/vacancies/site-sync/run",
+            post(routes::external_vacancy::run_site_vacancy_sync),
         )
         .route(
             "/api/integration/vacancies/:id",

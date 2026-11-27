@@ -36,6 +36,7 @@ pub struct AppState {
     pub candidate_service: CandidateService,
     pub koinotinav_service: KoinotinavService,
     pub onef_service: OneFService,
+    pub site_vacancy_sync: crate::services::site_vacancy_service::SiteVacancySync,
     pub onef_vacancy_service: OneFVacancyService,
     pub onef_match_service: OneFMatchService,
     pub message_service: MessageService,
@@ -66,6 +67,11 @@ impl AppState {
         let candidate_service = CandidateService::new(pool.clone());
         let koinotinav_service = KoinotinavService::new();
         let onef_service = OneFService::new(config.onef_base_urls.clone());
+        let site_vacancy_sync = crate::services::site_vacancy_service::SiteVacancySync::new(
+            pool.clone(),
+            koinotinav_service.clone(),
+            onef_service.clone(),
+        );
         let onef_vacancy_service =
             OneFVacancyService::new(pool.clone(), config.onef_read_base_url.clone());
         let onef_match_service = OneFMatchService::new(
@@ -94,6 +100,7 @@ impl AppState {
             candidate_service,
             koinotinav_service,
             onef_service,
+            site_vacancy_sync,
             onef_vacancy_service,
             onef_match_service,
             message_service,
