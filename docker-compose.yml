@@ -26,6 +26,9 @@ services:
       - ONEF_WEBHOOK_URL=${ONEF_WEBHOOK_URL:-}
       - ONEF_READ_BASE_URL=${ONEF_READ_BASE_URL:-}
       - ONEF_VACANCY_SYNC_INTERVAL_SECS=${ONEF_VACANCY_SYNC_INTERVAL_SECS:-600}
+      # 1F's X-OneF-Key; without it vacancies created on the job site are not sent to 1F.
+      - ONEF_API_KEY=${ONEF_API_KEY:-}
+      - ONEF_SITE_VACANCY_URL=${ONEF_SITE_VACANCY_URL:-}
       - KOINOTINAV_API_KEY=${KOINOTINAV_API_KEY:-}
       - RUST_LOG=info,recruitment_backend=debug
     volumes:
