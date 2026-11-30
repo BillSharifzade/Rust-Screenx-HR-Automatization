@@ -432,6 +432,31 @@ pub async fn list_vacancies(
         }
     }
 
+    // Read live, so the list and `GET /vacancies/{id}` always agree; the
+    // cached snapshot (refreshed every 10 minutes) only if the site is down.
+    match state.koinotinav_service.fetch_site_vacancies().await {
+        Ok(live) => {
+            for v in live {
+                combined.push(serde_json::json!({
+                    "id": v.id.to_string(),
+                    "title": v.title.as_deref().map(strip_html_tags).unwrap_or_default(),
+                    "company": v.company.as_ref().and_then(|c| c.name.clone()),
+                    "company_id": v.company.as_ref().map(|c| c.id),
+                    "direction": v.category.as_ref().and_then(|c| c.name.clone()),
+                    "location": v.city,
+                    "city": v.city,
+                    "status": v.status.clone().unwrap_or_else(|| "published".into()),
+                    "external_id": v.external_id,
+                    "url": v.url,
+                    "source": "external",
+                    "created_at": v.created_at,
+                }));
+            }
+            return Ok(Json(combined));
+        }
+        Err(e) => tracing::warn!("Job board list unavailable, using the cached one: {}", e),
+    }
+
     if let Ok(external) = state.koinotinav_service.fetch_vacancies().await {
         let companies = state.koinotinav_service.fetch_companies().await.unwrap_or_default();
         for v in external {
