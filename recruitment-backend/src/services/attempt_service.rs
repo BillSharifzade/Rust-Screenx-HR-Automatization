@@ -3,7 +3,6 @@ use crate::models::test::Test;
 use crate::models::test_attempt::TestAttempt;
 use crate::utils::token::generate_access_token;
 use crate::dto::public_dto::{SaveAnswerRequest, SubmitTestRequest};
-use crate::models::question::Question;
 use rust_decimal::prelude::FromPrimitive;
 use rust_decimal::Decimal;
 use chrono::{DateTime, Duration, Utc};
@@ -74,11 +73,13 @@ impl AttemptService {
             INSERT INTO test_attempts (
                 test_id, candidate_external_id, candidate_name, candidate_email, candidate_telegram_id, candidate_phone,
                 access_token, expires_at, questions_snapshot, answers, score, max_score, percentage, passed,
-                started_at, completed_at, time_spent_seconds, status, ip_address, user_agent, tab_switches, suspicious_activity, metadata
+                started_at, completed_at, time_spent_seconds, status, ip_address, user_agent, tab_switches, suspicious_activity, metadata,
+                test_version
             ) VALUES (
                 $1, $2, $3, $4, $5, $6,
                 $7, $8, $9, NULL, NULL, NULL, NULL, NULL,
-                NULL, NULL, NULL, 'pending', NULL, NULL, 0, NULL, $10
+                NULL, NULL, NULL, 'pending', NULL, NULL, 0, NULL, $10,
+                (SELECT version FROM tests WHERE id = $1)
             )
             RETURNING *
             "#
@@ -216,17 +217,22 @@ impl AttemptService {
         .execute(&self.pool)
         .await?;
 
-        let questions: Vec<Question> = serde_json::from_value(test.questions.clone()).unwrap_or_default();
+        // Scored against the questions the candidate was shown when invited.
+        let questions: Vec<serde_json::Value> = attempt
+            .questions_snapshot
+            .as_array()
+            .or_else(|| test.questions.as_array())
+            .cloned()
+            .unwrap_or_default();
         let answers: Vec<serde_json::Value> = serde_json::from_value(answers_json.clone()).unwrap_or_default();
-        let (earned_points, total_max_points, graded_answers, needs_review) = crate::services::grading_service::GradingService::grade_mcq_only(&questions, &answers);
-        
-        let mut final_status = status.clone();
-        if needs_review && final_status == "completed" {
-            final_status = "needs_review".to_string();
-        }
+        let graded = crate::services::test_grading::grade(&questions, &answers);
+        let graded_answers = graded.answers;
+        // Open answers are scored by the AI check that follows
+        // (`attempt_check_service`); it also sends the result to 1F.
+        let final_status = status.clone();
 
-        let score_f = earned_points as f64;
-        let max_score_f = total_max_points as f64;
+        let score_f = graded.earned;
+        let max_score_f = graded.max;
         let percentage = if max_score_f > 0.0 { (score_f / max_score_f) * 100.0 } else { 0.0 };
         let passing_threshold = test.passing_score.to_string().parse::<f64>().unwrap_or(0.0);
         let passed = percentage >= passing_threshold;
@@ -242,7 +248,9 @@ impl AttemptService {
             UPDATE test_attempts
             SET status = $8, completed_at = $1, 
                 time_spent_seconds = ROUND(EXTRACT(EPOCH FROM ($1 - started_at)))::integer,
-                score = $2, max_score = $3, percentage = $4, passed = $5, graded_answers = $6
+                score = $2, max_score = $3, percentage = $4, passed = $5, graded_answers = $6,
+                check_status = 'pending', check_attempts = 0,
+                check_after = NOW() + interval '5 seconds'
             WHERE id = $7
             RETURNING *
             "#

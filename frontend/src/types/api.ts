@@ -108,6 +108,10 @@ export interface Test {
   test_type?: 'question_based' | 'presentation';
   presentation_themes?: string[];
   presentation_extra_info?: string;
+  /** `onef` for a test imported from 1F: read-only here, edited in 1F. */
+  source?: string | null;
+  version?: number;
+  read_only?: boolean;
 }
 
 export interface CreateTestPayload {

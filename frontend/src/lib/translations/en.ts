@@ -152,10 +152,13 @@ export const en = {
         no_description: "No description available",
         no_comment: "No comment provided",
         placeholder_answer: "Type your answer here...",
+        choose_option: "Choose an option",
+        choose_several: "Select every correct option.",
         min_words: "Minimum {count} words required.",
         answer_required: "Please answer the current question before proceeding.",
         types: {
             multiple_choice: "MULTIPLE CHOICE",
+            multiple_select: "SEVERAL ANSWERS",
             short_answer: "SHORT ANSWER",
             code: "CODE"
         },
@@ -286,6 +289,10 @@ export const en = {
             }
         },
         attempts: {
+            channels: { office: "Office (1F)", paper: "Paper (1F)", telegram: "Telegram" },
+            ai_checking: "AI check in progress",
+            ai_analysis: "AI analysis",
+            ai_comment: "AI",
             title: "Test Attempts",
             subtitle: "View all candidate submissions and results",
             statuses: {
@@ -389,6 +396,8 @@ export const en = {
             }
         },
         tests_new: {
+            from_onef: "From 1F · version {version}",
+            read_only_hint: "This test was imported from 1F and can only be changed there.",
             title: "Create Test",
             subtitle: "Create a new assessment test manually or use AI to generate questions.",
             ai_btn: "AI Generation",

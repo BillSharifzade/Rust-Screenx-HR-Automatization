@@ -90,51 +90,13 @@ pub async fn start_test(
                 status: updated.status.clone(),
                 started_at: updated.started_at.unwrap_or(Utc::now()),
                 expires_at: updated.expires_at,
-                questions: updated.questions_snapshot,
+                questions: without_answers(updated.questions_snapshot),
             };
 
-            let onef = state.onef_service.clone();
-            let cand_svc = state.candidate_service.clone();
+            let st = state.clone();
             let attempt_id = updated.id;
-            let test_id = updated.test_id;
-            let status = updated.status.clone();
-            let email = updated.candidate_email.clone();
-            let attempt_metadata = updated.metadata.clone();
-
             tokio::spawn(async move {
-                if let Ok(Some(candidate)) = cand_svc.get_by_email(&email).await {
-                    let mut final_vacancy_id = attempt_metadata.as_ref()
-                        .and_then(|m| m.get("vacancy_id").and_then(|v| v.as_i64()));
-                    
-                    if final_vacancy_id.is_none() {
-                        if let Ok(apps) = cand_svc.get_candidate_applications(candidate.id).await {
-                            if let Some(first_app) = apps.first() {
-                                final_vacancy_id = Some(first_app.vacancy_id);
-                            }
-                        }
-                    }
-                    if final_vacancy_id.is_none() {
-                        final_vacancy_id = candidate.vacancy_id;
-                    }
-
-                    let _ = onef.notify_test_status(crate::services::onef_service::OneFTestStatusPayload {
-                        candidate_id: candidate.id,
-                        test_id,
-                        vacancy_id: final_vacancy_id,
-                        test_status: status,
-                        event_date: Utc::now().to_rfc3339(),
-                        event_data: crate::services::onef_service::OneFTestStatusEventData {
-                            attempt_id: Some(attempt_id),
-                            max_score: None,
-                            user_score: None,
-                            percentage: None,
-                            passed: None,
-                            result_url: None,
-                            presentation_link: None,
-                            presentation_file_url: None,
-                        },
-                    }).await;
-                }
+                crate::services::attempt_check_service::notify(&st, attempt_id).await;
             });
 
             Ok(Json(response).into_response())
@@ -423,18 +385,8 @@ pub async fn submit_test(
                 tracing::error!("Failed to enqueue webhook: {:?}", e);
             }
 
-            let onef = state.onef_service.clone();
-            let cand_svc = state.candidate_service.clone();
             let attempt_id = attempt.id;
-            let test_id = attempt.test_id;
-            let status = attempt.status.clone();
-            let email = attempt.candidate_email.clone();
-            let score_f = score as f64;
-            let max_score_f = max_score as f64;
-            let pct_f = percentage as f64;
 
-            let config = crate::config::get_config();
-            
             let mut report = format!("Test Results for: {}\n", attempt.candidate_name);
             report.push_str(&format!("Score: {}/{} ({}%)\n\n", score, max_score, percentage));
             let questions: Vec<crate::models::question::Question> = serde_json::from_value(test.questions.clone()).unwrap_or_default();
@@ -491,44 +443,8 @@ pub async fn submit_test(
             let result_path = format!("{}/{}", upload_dir, result_filename);
             let _ = tokio::fs::write(&result_path, report).await;
             
-            let result_url = Some(format!("{}/{}", config.webapp_url, result_path));
-            let attempt_metadata = attempt.metadata.clone();
-
-            tokio::spawn(async move {
-                if let Ok(Some(candidate)) = cand_svc.get_by_email(&email).await {
-                    let mut final_vacancy_id = attempt_metadata.as_ref()
-                        .and_then(|m| m.get("vacancy_id").and_then(|v| v.as_i64()));
-                    
-                    if final_vacancy_id.is_none() {
-                        if let Ok(apps) = cand_svc.get_candidate_applications(candidate.id).await {
-                            if let Some(first_app) = apps.first() {
-                                final_vacancy_id = Some(first_app.vacancy_id);
-                            }
-                        }
-                    }
-                    if final_vacancy_id.is_none() {
-                        final_vacancy_id = candidate.vacancy_id;
-                    }
-
-                    let _ = onef.notify_test_status(crate::services::onef_service::OneFTestStatusPayload {
-                        candidate_id: candidate.id,
-                        test_id,
-                        vacancy_id: final_vacancy_id,
-                        test_status: status,
-                        event_date: Utc::now().to_rfc3339(),
-                        event_data: crate::services::onef_service::OneFTestStatusEventData {
-                            attempt_id: Some(attempt_id),
-                            user_score: Some(score_f),
-                            max_score: Some(max_score_f),
-                            percentage: Some(pct_f),
-                            passed: Some(passed),
-                            result_url,
-                            presentation_link: None,
-                            presentation_file_url: None,
-                        },
-                    }).await;
-                }
-            });
+            // The result goes to 1F once the AI check has scored the open
+            // answers (`attempt_check_service`), with the analysis.
         },
         Err(e) => {
             tracing::error!("Failed to fetch test for notification: {:?}", e);
@@ -627,4 +543,51 @@ pub async fn report_violation(
         "terminated": terminated
     }))
     .into_response())
+}
+/// The questions as the candidate may see them: right answers, keywords and
+/// explanations stay on the server.
+fn without_answers(questions: serde_json::Value) -> serde_json::Value {
+    const HIDDEN: [&str; 6] = [
+        "correct_answer",
+        "correct_answers",
+        "correct_text",
+        "explanation",
+        "expected_keywords",
+        "test_cases",
+    ];
+    match questions {
+        serde_json::Value::Array(items) => serde_json::Value::Array(
+            items
+                .into_iter()
+                .map(|mut q| {
+                    if let Some(obj) = q.as_object_mut() {
+                        for key in HIDDEN {
+                            obj.remove(key);
+                        }
+                    }
+                    q
+                })
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
+#[cfg(test)]
+mod answer_hiding_tests {
+    use super::without_answers;
+    use serde_json::json;
+
+    #[test]
+    fn right_answers_never_reach_the_candidate() {
+        let qs = json!([{ "id": 1, "type": "multiple_choice", "options": ["a", "b"], "correct_answer": 1,
+                          "explanation": "x" },
+                        { "id": 2, "type": "multiple_select", "options": ["a"], "correct_answers": [0] },
+                        { "id": 3, "type": "short_answer", "correct_text": "4" }]);
+        let shown = without_answers(qs);
+        assert!(shown[0].get("correct_answer").is_none() && shown[0].get("explanation").is_none());
+        assert!(shown[1].get("correct_answers").is_none());
+        assert!(shown[2].get("correct_text").is_none());
+        assert_eq!(shown[0]["options"], json!(["a", "b"]));
+    }
 }

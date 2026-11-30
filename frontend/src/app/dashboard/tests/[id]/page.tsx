@@ -124,6 +124,7 @@ export default function TestDetailPage() {
     }
 
     const isPresentation = test.test_type === 'presentation';
+    const readOnly = !!test.read_only;
 
     return (
         <div className="max-w-4xl mx-auto space-y-6">
@@ -143,16 +144,27 @@ export default function TestDetailPage() {
                                     {t('dashboard.attempts.presentation.title')}
                                 </Badge>
                             )}
+                            {readOnly && (
+                                <Badge variant="secondary">
+                                    {t('dashboard.tests_new.from_onef').replace('{version}', String(test.version ?? 1))}
+                                </Badge>
+                            )}
                         </div>
                         <p className="text-muted-foreground">
                             {t('dashboard.tests_new.subtitle')}
                         </p>
                     </div>
                 </div>
-                <Button onClick={handleSave} disabled={updateMutation.isPending}>
-                    <Save className="mr-2 h-4 w-4" />
-                    {updateMutation.isPending ? t('common.saving') : t('common.save')}
-                </Button>
+                {readOnly ? (
+                    <p className="text-sm text-muted-foreground max-w-xs text-right">
+                        {t('dashboard.tests_new.read_only_hint')}
+                    </p>
+                ) : (
+                    <Button onClick={handleSave} disabled={updateMutation.isPending}>
+                        <Save className="mr-2 h-4 w-4" />
+                        {updateMutation.isPending ? t('common.saving') : t('common.save')}
+                    </Button>
+                )}
             </div>
 
             {/* Test Info Card */}

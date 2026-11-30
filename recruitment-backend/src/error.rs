@@ -20,6 +20,10 @@ pub enum Error {
     #[error("Not found: {0}")]
     NotFound(String),
 
+    /// The request clashes with what is stored (an older version, a read-only record).
+    #[error("Conflict: {0}")]
+    Conflict(String),
+
     #[error("Database error: {0}")]
     Database(sqlx::Error),
 
@@ -62,6 +66,7 @@ impl IntoResponse for Error {
             Error::BadRequest(msg) => (StatusCode::BAD_REQUEST, msg),
             Error::Unauthorized(msg) => (StatusCode::UNAUTHORIZED, msg),
             Error::NotFound(msg) => (StatusCode::NOT_FOUND, msg),
+            Error::Conflict(msg) => (StatusCode::CONFLICT, msg),
             Error::Validation(err) => (StatusCode::BAD_REQUEST, err.to_string()),
             Error::Database(err) => (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
             Error::Json(err) => (StatusCode::BAD_REQUEST, err.to_string()),
@@ -79,7 +84,8 @@ impl IntoResponse for Error {
             ),
         };
 
-        let body = Json(json!({ "error": error_message }));
+        // `detail` is what 1F reads; `error` stays for the clients that read it.
+        let body = Json(json!({ "error": error_message, "detail": error_message }));
         (status, body).into_response()
     }
 }
@@ -90,6 +96,7 @@ fn anyhow_status(err: anyhow::Error) -> (StatusCode, String) {
     if let Some(e) = err.downcast_ref::<Error>() {
         return match e {
             Error::NotFound(msg) => (StatusCode::NOT_FOUND, msg.clone()),
+            Error::Conflict(msg) => (StatusCode::CONFLICT, msg.clone()),
             Error::BadGateway(msg) => (StatusCode::BAD_GATEWAY, msg.clone()),
             Error::ServiceUnavailable(msg) => (StatusCode::SERVICE_UNAVAILABLE, msg.clone()),
             _ => (StatusCode::BAD_REQUEST, err.to_string()),

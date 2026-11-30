@@ -44,6 +44,9 @@ def request(
         req = urllib.request.Request(url, data=data, method=method)
         if data:
             req.add_header("Content-Type", "application/json")
+        # /api/onef/* answers only to 1F's key.
+        if os.environ.get("ONEF_API_KEY"):
+            req.add_header("X-OneF-Key", os.environ["ONEF_API_KEY"])
         try:
             with urllib.request.urlopen(req, timeout=timeout) as res:
                 body = res.read().decode("utf-8", "replace")

@@ -620,6 +620,94 @@ impl PdfService {
     }
 }
 
+impl PdfService {
+    /// The paper version of a test for a candidate to fill in by hand: the
+    /// questions and their options, with no right answers, and lines for the
+    /// candidate's name and the date at the top.
+    pub fn generate_answer_sheet_pdf(
+        title: &str,
+        instructions: Option<&str>,
+        duration_minutes: i32,
+        questions: &[serde_json::Value],
+    ) -> Result<Vec<u8>> {
+        let labels = &RU;
+        let mut doc = Self::new_document(&transliterate(&strip_html(title)), labels)?;
+        let ink = Style::new().with_font_size(10).with_color(INK);
+        let muted = Style::new().with_font_size(9).with_color(MUTED);
+
+        doc.push(
+            elements::Paragraph::new(strip_html(title))
+                .styled(Style::new().bold().with_font_size(16).with_color(INK)),
+        );
+        doc.push(elements::Break::new(0.6));
+        doc.push(elements::Paragraph::new("ФИО кандидата: ____________________________________________").styled(ink));
+        doc.push(elements::Break::new(0.5));
+        doc.push(elements::Paragraph::new("Дата: ____________________").styled(ink));
+        doc.push(elements::Break::new(0.5));
+        let mut facts = vec![format!("Вопросов: {}", questions.len())];
+        if duration_minutes > 0 {
+            facts.push(format!("Время: {} мин", duration_minutes));
+        }
+        doc.push(elements::Paragraph::new(facts.join("   |   ")).styled(muted));
+        if let Some(text) = instructions.map(strip_html).filter(|t| !t.trim().is_empty()) {
+            doc.push(elements::Break::new(0.3));
+            doc.push(elements::Paragraph::new(text).styled(muted));
+        }
+        doc.push(elements::Break::new(1.0));
+
+        for (idx, q) in questions.iter().enumerate() {
+            let text = q.get("question").and_then(|v| v.as_str()).unwrap_or("");
+            doc.push(
+                elements::Paragraph::new(format!("{}. {}", idx + 1, strip_html(text)))
+                    .styled(Style::new().bold().with_font_size(11).with_color(INK)),
+            );
+            if let Some(d) = q.get("description").and_then(|v| v.as_str()).filter(|d| !d.trim().is_empty()) {
+                doc.push(elements::Paragraph::new(strip_html(d)).styled(muted).padded(Margins::trbl(0, 0, 1, 4)));
+            }
+            let kind = q.get("type").and_then(|v| v.as_str()).unwrap_or("");
+            let options: Vec<String> = q
+                .get("options")
+                .and_then(|o| o.as_array())
+                .map(|o| o.iter().map(|v| v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string())).collect())
+                .unwrap_or_default();
+            match kind {
+                "multiple_choice" | "multiple_select" => {
+                    let hint = if kind == "multiple_select" {
+                        "Отметьте все верные варианты"
+                    } else {
+                        "Отметьте один вариант"
+                    };
+                    doc.push(elements::Paragraph::new(hint).styled(muted).padded(Margins::trbl(0, 0, 1, 4)));
+                    for (i, option) in options.iter().enumerate() {
+                        let letter = OPTION_LETTERS.get(i).copied().unwrap_or("•");
+                        doc.push(
+                            elements::Paragraph::new(format!("[   ]  {}) {}", letter, strip_html(option)))
+                                .styled(ink)
+                                .padded(Margins::trbl(0, 0, 1, 8)),
+                        );
+                    }
+                }
+                _ => {
+                    let short = q.get("display").and_then(|v| v.as_str()) == Some("text");
+                    let lines = if short { 1 } else { 5 };
+                    for _ in 0..lines {
+                        doc.push(elements::Break::new(0.6));
+                        doc.push(
+                            elements::Paragraph::new(
+                                "______________________________________________________________________________",
+                            )
+                            .styled(Style::new().with_font_size(10).with_color(MUTED))
+                            .padded(Margins::trbl(0, 0, 0, 4)),
+                        );
+                    }
+                }
+            }
+            doc.push(elements::Break::new(0.9));
+        }
+        Self::render(doc)
+    }
+}
+
 fn labels_for(lang: &str) -> &'static Labels {
     if lang.eq_ignore_ascii_case("en") {
         &EN

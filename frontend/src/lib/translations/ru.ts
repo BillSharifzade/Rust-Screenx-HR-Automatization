@@ -152,10 +152,13 @@ export const ru = {
         no_description: "Описание отсутствует",
         no_comment: "Комментарий отсутствует",
         placeholder_answer: "Введите ваш ответ здесь...",
+        choose_option: "Выберите вариант",
+        choose_several: "Отметьте все верные варианты.",
         min_words: "Минимум {count} слов.",
         answer_required: "Пожалуйста, ответьте на текущий вопрос перед тем, как продолжить.",
         types: {
             multiple_choice: "МНОЖЕСТВЕННЫЙ ВЫБОР",
+            multiple_select: "НЕСКОЛЬКО ВАРИАНТОВ",
             short_answer: "КОРОТКИЙ ОТВЕТ",
             code: "КОД"
         },
@@ -286,6 +289,10 @@ export const ru = {
             }
         },
         attempts: {
+            channels: { office: "Офис (1Ф)", paper: "Бумага (1Ф)", telegram: "Telegram" },
+            ai_checking: "Идёт проверка ИИ",
+            ai_analysis: "Анализ ИИ",
+            ai_comment: "ИИ",
             title: "Попытки тестирования",
             subtitle: "Просмотр всех ответов и результатов кандидатов",
             statuses: {
@@ -389,6 +396,8 @@ export const ru = {
             }
         },
         tests_new: {
+            from_onef: "Из 1Ф · версия {version}",
+            read_only_hint: "Тест импортирован из 1Ф: изменить его можно только в 1Ф.",
             title: "Создать тест",
             subtitle: "Создайте новый тест вручную или используйте ИИ для генерации вопросов.",
             ai_btn: "AI Генерация",

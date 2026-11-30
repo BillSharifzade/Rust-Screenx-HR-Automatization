@@ -28,8 +28,11 @@ info:
     - Vacancies carry two ids: `vacancy_id_1f` (1F's internal id, the stable key) and
       `external_vacancy_id` (the job-board id, a numeric string). Both are returned
       everywhere so either can be used to join.
+    - Every method needs the header `X-OneF-Key` — the same key 1F uses for
+      `siteVacancy`. Without it, or with a wrong one, the answer is `401`.
     - Rate limited to `INTEGRATION_RPS` requests per second (default 10).
-    - Errors are `{"error": "<message>"}` with a matching HTTP status.
+    - Errors are `{"detail": "<message>", "error": "<message>"}` with a matching
+      HTTP status (400 / 401 / 404 / 409 / 5xx). `detail` is a sentence in Russian.
 servers:
   - url: https://dchr.koinotinav.com/api/onef
     description: Recruitment Platform — production
@@ -38,6 +41,9 @@ servers:
     variables:
       host:
         default: srv-dchr01
+
+security:
+  - OneFKey: []
 
 tags:
   - name: Matching
@@ -86,6 +92,43 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/OneFCandidateResponse'
+    post:
+      summary: Candidate entered by HR in 1F (from e-mail)
+      description: |
+        Creates the candidate, or returns the one already known by `external_id`,
+        e-mail or phone (`created: false`); a file sent with it becomes their current
+        CV. The AI then reads the CV into `ai_profile` (`GET /candidates/{id}`)
+        without anyone asking.
+      tags:
+        - Candidates
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [external_id, full_name, email, phone, source]
+              properties:
+                external_id: { type: string, description: 1F candidate card number }
+                full_name: { type: string }
+                email: { type: string }
+                phone: { type: string }
+                birth_date: { type: string, format: date }
+                source: { type: integer, description: "3 — entered by HR (1 is the bot, 2 the job site)" }
+                file: { type: string, format: binary, description: "CV: pdf, doc, docx" }
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OneFCandidateCreated' }
+        '200':
+          description: Already known; returned, CV replaced if a file was sent
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OneFCandidateCreated' }
+        '400':
+          description: A required field is missing or a file type is not accepted
 
   /candidates/{id}:
     get:
@@ -341,6 +384,110 @@ paths:
                       $ref: '#/components/schemas/OneFTestSummary'
                   total:
                     type: integer
+
+  /tests/import:
+    post:
+      summary: Store a test written in 1F (SurveyJS)
+      description: |
+        `external_id` (1F test card number) is the idempotency key. The same `version`
+        again changes nothing (`200`, `created: false`); a higher one replaces the
+        questions for new invitations (`updated: true`); a lower one is `409`.
+        Attempts on an older version are checked against that version.
+        Supported question types: radiogroup, checkbox, dropdown, boolean, text,
+        comment, rating (panels are flattened). Any other type is `400` naming the
+        question. Right answer: `correctAnswer`; points: `score` (1 if absent). A
+        choice question without `correctAnswer` is a survey item worth 0. `text` /
+        `comment` without `correctAnswer` are scored by the AI; `text` with one is
+        compared as text. A question is required unless `isRequired: false`.
+        The test then works in `GET /tests` and `POST /invites`; in the HRM admin
+        panel it is read-only.
+      tags:
+        - Tests
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/OneFTestImport' }
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OneFTestImportResult' }
+        '200':
+          description: Same version (no change) or a newer version stored
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OneFTestImportResult' }
+        '400':
+          description: Invalid payload or an unsupported question type
+        '409':
+          description: The version is older than the stored one
+
+  /tests/{id}:
+    get:
+      summary: A test, optionally as SurveyJS
+      description: |
+        `id` is the HRM `test_id` or, for a test imported from 1F, its `external_id`.
+        With `?format=surveyjs` the answer has the shape `POST /tests/import` takes,
+        right answers and points included: HRM's own tests are converted; tests from
+        1F come back as 1F sent them.
+      tags:
+        - Tests
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+        - { in: query, name: format, required: false, schema: { type: string, enum: [surveyjs] } }
+      responses:
+        '200':
+          description: The test
+        '404':
+          description: No such test
+
+  /tests/{id}/pdf:
+    get:
+      summary: Printable test for paper
+      description: Questions and options without right answers, with lines for the candidate's name and the date.
+      tags:
+        - Tests
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: The PDF
+          content:
+            application/pdf: {}
+
+  /attempts/external:
+    post:
+      summary: Answers of a test taken in 1F (office or paper)
+      description: |
+        `external_attempt_id` is the idempotency key: the same one again returns the
+        same attempt. Answers go by question `name`, values as SurveyJS stores them.
+        The attempt is checked like a Telegram one, in the background (choice
+        questions scored, open answers scored by the AI, an analysis written); the
+        result comes as `postTestStatus`, usually within a minute.
+      tags:
+        - Tests
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/OneFExternalAttempt' }
+      responses:
+        '202':
+          description: Accepted; `status` is `checking` until the result is sent
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  attempt_id: { type: string, format: uuid }
+                  status: { type: string, example: checking }
+                  created: { type: boolean }
+        '400':
+          description: Unknown question name, a value not among the choices, a bad channel or time
+        '404':
+          description: No such candidate or test
 
   /invites:
     post:
@@ -728,7 +875,10 @@ paths:
   /action/postTestStatus:
     post:
       summary: "[Webhook] OneF Test Status Receiver"
-      description: "Recruitment Platform calls this endpoint on OneF side whenever a test attempt is started or completed."
+      description: |
+        Recruitment Platform calls this endpoint on OneF side when an attempt starts,
+        once it has been checked (AI score and analysis included), and when HR
+        finishes reviewing it. See `OneFTestResultEvent`.
       tags:
         - Webhooks
       requestBody:
@@ -739,7 +889,7 @@ paths:
               type: object
               properties:
                 requestBody:
-                   $ref: '#/components/schemas/OneFTestStatusPayload'
+                   $ref: '#/components/schemas/OneFTestResultEvent'
       responses:
         '200':
           description: OK
@@ -1006,7 +1156,48 @@ paths:
         '502':
           description: 1F could not be reached, or returned something unparseable
 
+  /matching/vacancy:
+    post:
+      summary: The best candidates of the base for a 1F vacancy (AI)
+      description: |
+        The vacancy is found by its 1F number: in 1F's catalogue (`getVacancies`)
+        first, else on the job site, where it carries that number as `external_id`.
+        Candidates are compared on their `ai_profile`; one without a ready profile is
+        only counted (`without_profile`). Candidates in `accepted`, `rejected`
+        (and `blacklisted`, if ever used) are never offered. `scope: applicants`
+        limits the pool to those who applied to that vacancy. The ranking is cached
+        until the vacancy or the pool changes (`cached: true`); `force: true`
+        recomputes. A cold call takes up to 60 s.
+      tags:
+        - Matching
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [vacancy_id_1f]
+              properties:
+                vacancy_id_1f: { type: string, example: "150123" }
+                top_n: { type: integer, default: 5, maximum: 50 }
+                scope: { type: string, enum: [all, applicants], default: all }
+                force: { type: boolean, default: false }
+      responses:
+        '200':
+          description: Candidates, best first
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OneFVacancyMatchResult' }
+        '404':
+          description: The vacancy is neither in 1F's catalogue nor on the job site
+
 components:
+  securitySchemes:
+    OneFKey:
+      type: apiKey
+      in: header
+      name: X-OneF-Key
+
   schemas:
     OneFPipelineAdviceRequest:
       type: object
@@ -1154,6 +1345,191 @@ components:
           type: string
           format: date-time
           nullable: true
+        external_id:
+          type: string
+          nullable: true
+          description: 1F candidate card number, for candidates entered in 1F
+        source:
+          type: integer
+          description: 1 — Telegram bot, 2 — job site, 3 — entered by HR in 1F
+        dob:
+          type: string
+          format: date
+          nullable: true
+        city:
+          type: string
+          nullable: true
+        cv_full_url:
+          type: string
+          nullable: true
+        ai_profile:
+          $ref: '#/components/schemas/OneFAiProfile'
+
+    OneFCandidateCreated:
+      type: object
+      properties:
+        candidate_id: { type: string, format: uuid }
+        created: { type: boolean }
+        analysis:
+          type: string
+          enum: [queued, ready, failed, no_resume]
+
+    OneFAiProfile:
+      type: object
+      description: |
+        The AI's reading of the candidate's current CV, filled by a background job;
+        poll until `status` is `ready`. Nothing absent from the CV is invented:
+        missing lists are empty, missing values `null`. `months` and
+        `total_experience_months` are counted from the dates (overlapping jobs once).
+      properties:
+        status: { type: string, enum: [ready, processing, failed, no_resume] }
+        updated_at: { type: string, format: date-time, nullable: true }
+        main_field: { type: string, nullable: true }
+        total_experience_months: { type: integer, nullable: true }
+        experience:
+          type: array
+          items:
+            type: object
+            properties:
+              company: { type: string, nullable: true }
+              position: { type: string, nullable: true }
+              start: { type: string, nullable: true, example: "2021-03" }
+              end: { type: string, nullable: true, description: "null — works there to this day" }
+              months: { type: integer, nullable: true }
+              duties: { type: string, nullable: true }
+        certificates:
+          type: array
+          items:
+            type: object
+            properties:
+              name: { type: string }
+              issuer: { type: string, nullable: true }
+              year: { type: integer, nullable: true }
+        education:
+          type: array
+          description: Preliminary; the shape may still change.
+          items:
+            type: object
+            properties:
+              institution: { type: string }
+              degree: { type: string, nullable: true }
+              field: { type: string, nullable: true }
+              year_end: { type: integer, nullable: true }
+        languages:
+          type: array
+          description: Preliminary; the shape may still change.
+          items:
+            type: object
+            properties:
+              name: { type: string }
+              level: { type: string, nullable: true }
+        skills:
+          type: array
+          description: Preliminary; the shape may still change.
+          items: { type: string }
+        summary: { type: string, nullable: true }
+
+    OneFVacancyMatchResult:
+      type: object
+      properties:
+        vacancy_id_1f: { type: string }
+        vacancy_title: { type: string }
+        scope: { type: string }
+        generated_at: { type: string, format: date-time }
+        cached: { type: boolean }
+        pool_size: { type: integer }
+        without_profile: { type: integer }
+        candidates:
+          type: array
+          items:
+            type: object
+            properties:
+              candidate_id: { type: string, format: uuid }
+              external_id: { type: string, nullable: true, description: 1F card number, if known }
+              full_name: { type: string }
+              score: { type: integer }
+              reasons: { type: string }
+
+    OneFTestImport:
+      type: object
+      required: [external_id, title, survey]
+      properties:
+        external_id: { type: string, example: "160001" }
+        title: { type: string }
+        type: { type: string, enum: [test, presentation], default: test }
+        duration_min: { type: integer }
+        pass_score: { type: number, description: percent }
+        attempts: { type: integer }
+        shuffle_questions: { type: boolean }
+        shuffle_options: { type: boolean }
+        version: { type: integer, default: 1 }
+        survey: { type: object, description: SurveyJS JSON as is }
+
+    OneFTestImportResult:
+      type: object
+      properties:
+        test_id: { type: string, format: uuid }
+        external_id: { type: string }
+        version: { type: integer }
+        created: { type: boolean }
+        updated: { type: boolean }
+
+    OneFExternalAttempt:
+      type: object
+      required: [external_attempt_id, candidate_id, test_id, channel, answers]
+      properties:
+        external_attempt_id: { type: string, example: "170001" }
+        candidate_id: { type: string, format: uuid }
+        test_id: { type: string, description: "HRM test_id, or the test's 1F external_id" }
+        test_version: { type: integer, description: defaults to the current version }
+        vacancy_id_1f: { type: string }
+        hiring_task_id_1f: { type: string }
+        channel: { type: string, enum: [office, paper] }
+        started_at: { type: string, format: date-time, nullable: true }
+        completed_at: { type: string, format: date-time }
+        answers:
+          type: array
+          items:
+            type: object
+            properties:
+              name: { type: string }
+              value: { description: "As SurveyJS stores it: string, array, number, boolean" }
+
+    OneFTestResultEvent:
+      type: object
+      description: |
+        `postTestStatus` body (inside `requestBody`), for every attempt — Telegram,
+        office and paper. Sent when an attempt starts (`in_progress`, no score), once
+        it is checked (`completed`, `timeout`, `escaped`, or `needs_review` when an
+        answer is left for HR), and again when HR finishes that review. Score fields
+        are `null` until the attempt is checked. The older fields (`test_status`,
+        `vacancy_id`, `event_data`) are still sent.
+      properties:
+        event: { type: string, example: test_status_changed }
+        attempt_id: { type: string, format: uuid }
+        external_attempt_id: { type: string, nullable: true, description: "null for Telegram attempts" }
+        hiring_task_id_1f: { type: string, nullable: true }
+        vacancy_id_1f: { type: string, nullable: true }
+        candidate_id: { type: string, format: uuid }
+        test_id: { type: string, format: uuid }
+        test_external_id: { type: string, nullable: true }
+        test_version: { type: integer, nullable: true }
+        channel: { type: string, enum: [telegram, office, paper] }
+        status: { type: string }
+        score: { type: number, nullable: true }
+        max_score: { type: number, nullable: true }
+        percent: { type: number, nullable: true }
+        passed: { type: boolean, nullable: true, description: "percent ≥ the test's pass_score" }
+        analysis: { type: string, nullable: true, description: "AI conclusion, 3–5 sentences; null if the AI was unavailable" }
+        questions:
+          type: array
+          items:
+            type: object
+            properties:
+              name: { type: string }
+              correct: { type: boolean, nullable: true, description: "null for a survey item; for an open answer, at least half the points" }
+              points: { type: number }
+              max_points: { type: number }
 
     OneFChatMessage:
       type: object
@@ -1237,6 +1613,14 @@ components:
           type: integer
           nullable: true
           description: Optional vacancy ID. Useful for associating this test attempt with a specific application.
+        vacancy_id_1f:
+          type: string
+          nullable: true
+          description: 1F vacancy number, echoed in the attempt's postTestStatus
+        hiring_task_id_1f:
+          type: string
+          nullable: true
+          description: 1F hiring task number, echoed in the attempt's postTestStatus
 
 
 

@@ -450,6 +450,18 @@ impl KoinotinavService {
         Ok(vacancy)
     }
 
+    /// One vacancy read live from the board, in any status: closed ones are still
+    /// served by id. `None` when the board has no such vacancy.
+    pub async fn fetch_site_vacancy(&self, id: i64) -> Result<Option<SiteVacancy>> {
+        if id <= 0 {
+            return Ok(None);
+        }
+        Ok(self
+            .get_json::<Envelope<SiteVacancy>>(&format!("/vacancies/{}", id), &[], false)
+            .await?
+            .map(|e| e.data))
+    }
+
     /// Every published vacancy, read live from the board (not the snapshot, which
     /// leaves out `external_id` and the URL).
     pub async fn fetch_site_vacancies(&self) -> Result<Vec<SiteVacancy>> {

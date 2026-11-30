@@ -14,6 +14,8 @@ use uuid::Uuid;
 pub const FROM_TELEGRAM: &str = "telegram";
 /// Attached to an application on job.koinotinav.tj.
 pub const FROM_JOB_SITE: &str = "job_site";
+/// Attached by HR when entering a candidate in 1F (`POST /api/onef/candidates`).
+pub const FROM_ONEF: &str = "onef";
 
 #[derive(Debug, Clone, Serialize, FromRow)]
 pub struct CvVersion {

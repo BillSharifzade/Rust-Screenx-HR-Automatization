@@ -914,6 +914,139 @@ Return JSON:
         self.chat_json_retrying(payload, "vacancy ranking").await
     }
 
+    /// Scores a candidate's open answers and writes the short analysis of the
+    /// whole attempt that 1F shows in the hiring process. `items` lists every
+    /// question with the candidate's answer; those with `"grade": true` are
+    /// the open answers to score.
+    pub async fn check_test_attempt(&self, test_title: &str, items: &JsonValue) -> Result<JsonValue> {
+        let system_prompt = r#"Ты — опытный HR-специалист и проверяешь тест кандидата при найме.
+
+Тебе дают название теста и все вопросы с ответами кандидата. У вопросов с "grade": true ответ открытый: оцени каждый из них целым числом баллов от 0 до max_points.
+Как оценивать открытый ответ:
+- по существу вопроса: верность, полнота, конкретика, понимание предмета;
+- отписка, ответ не по теме или бессмыслица — 0;
+- не снижай балл за орфографию и стиль, если смысл верный;
+- не додумывай за кандидата то, чего он не написал.
+Для каждого такого вопроса дай короткий комментарий (1 предложение), почему такой балл.
+
+Затем напиши analysis — общий вывод по тесту для HR, 3–5 предложений на русском: как кандидат справился в целом, сильные стороны, пробелы, на что обратить внимание на собеседовании. Опирайся только на ответы; ничего не выдумывай о кандидате. Не упоминай возраст, пол, национальность.
+
+Верни JSON:
+{"open": [{"question_id": 0, "points": 0, "comment": ""}], "analysis": ""}"#;
+
+        let payload = serde_json::json!({
+            "model": "gpt-4o",
+            "temperature": 0.2,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": format!(
+                    "ТЕСТ: {}\n\nВОПРОСЫ И ОТВЕТЫ:\n{}",
+                    test_title,
+                    serde_json::to_string_pretty(items).unwrap_or_default()
+                )}
+            ],
+            "response_format": { "type": "json_object" }
+        });
+        self.chat_json_retrying(payload, "test attempt check").await
+    }
+
+    /// The structured reading of a CV that 1F shows in the candidate card:
+    /// work history first, then certificates, education, languages and skills.
+    /// Image CVs and scans are read with Vision.
+    pub async fn extract_ai_profile(
+        &self,
+        name: &str,
+        cv_text: &str,
+        cv_file_path: Option<&str>,
+    ) -> Result<JsonValue> {
+        let system_prompt = r#"Ты — HR-аналитик и составляешь структурированное описание кандидата строго по его резюме.
+
+Правила:
+- Только то, что написано в резюме. Чего в резюме нет — пустой массив или null. Ничего не выдумывай и не достраивай.
+- experience: каждое место работы отдельно, от последнего к первому. start и end — "YYYY-MM" (если известен только год — "YYYY-01"; если дата неизвестна — null). end = null, если кандидат работает там по сей день («по настоящее время», «н.в.»). duties — чем занимался, 1–2 предложения.
+- main_field — основная сфера деятельности, коротко, например «Продажи и клиентский сервис», «Финансы и бухгалтерия», «IT и разработка».
+- certificates — сертификаты, курсы, повышение квалификации: name, issuer (кем выдан, или null), year (число или null).
+- education — учебные заведения: institution, degree (уровень: «Высшее», «Среднее специальное» и т.п.), field (специальность), year_end (число или null).
+- languages — языки: name, level (как в резюме, или null).
+- skills — ключевые профессиональные навыки и программы, короткими строками.
+- summary — 3–4 предложения о кандидате: опыт, специализация, сильные стороны. Без оценок внешности, возраста, пола, национальности.
+- Всё на русском, названия компаний и программ — как в резюме.
+
+Верни JSON:
+{"main_field": null, "experience": [{"company": "", "position": "", "start": null, "end": null, "duties": ""}],
+ "certificates": [{"name": "", "issuer": null, "year": null}],
+ "education": [{"institution": "", "degree": null, "field": null, "year_end": null}],
+ "languages": [{"name": "", "level": null}], "skills": [], "summary": ""}"#;
+
+        let use_vision = cv_text.trim().chars().count() < MIN_EXTRACTABLE_CV_CHARS && cv_file_path.is_some();
+        let user_content: JsonValue = if use_vision {
+            let images = self.extract_images_from_cv(cv_file_path.unwrap_or_default()).await?;
+            if images.is_empty() {
+                return Err(anyhow::anyhow!("CV has no readable text or pages").into());
+            }
+            let mut content = vec![serde_json::json!({
+                "type": "text",
+                "text": format!("Кандидат: {}\nРезюме приложено изображениями ниже.", name)
+            })];
+            for image in images.iter().take(4) {
+                content.push(serde_json::json!({
+                    "type": "image_url",
+                    "image_url": { "url": format!("data:image/png;base64,{}", image), "detail": "high" }
+                }));
+            }
+            JsonValue::Array(content)
+        } else {
+            let text: String = cv_text.chars().take(24_000).collect();
+            JsonValue::String(format!("Кандидат: {}\n\nТекст резюме:\n{}", name, text))
+        };
+
+        let payload = serde_json::json!({
+            "model": "gpt-4o",
+            "temperature": 0.1,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_content}
+            ],
+            "response_format": { "type": "json_object" },
+            "max_tokens": 3000
+        });
+        self.chat_json_retrying(payload, "candidate AI profile").await
+    }
+
+    /// Scores candidates for one vacancy. `candidates` is a list of compact
+    /// profiles, each with its `candidate_id`.
+    pub async fn rank_candidates_for_vacancy(&self, vacancy: &str, candidates: &JsonValue) -> Result<JsonValue> {
+        let system_prompt = r#"Ты — строгий и беспристрастный HR-специалист. Тебе дают одну вакансию и список кандидатов (их профили по резюме). Оцени, насколько КАЖДЫЙ кандидат подходит на эту вакансию, баллом от 0 до 100.
+
+Правила:
+1. Будь строгим и сравнивай кандидатов между собой — разводи баллы. Совсем другая профессия — 0–20, даже при хороших личных качествах.
+2. Главное — специальность, опыт работы по профилю (сколько и где), профессиональные навыки и образование. Личные качества — меньше всего.
+3. Отсутствие явного обязательного требования вакансии (образование, лицензия, стаж) сильно снижает балл.
+4. Не учитывай возраст, пол, национальность, семейное положение.
+5. Судишь только по профилю. Не додумывай опыт, которого там нет. Пустой профиль — низкий балл.
+6. reasons — 1–2 предложения на русском: почему подходит или чего не хватает, конкретно.
+
+Диапазоны: 0–30 не подходит; 31–60 частично; 61–80 хорошо подходит с пробелами; 81–100 отлично подходит.
+
+Верни JSON: {"scores": [{"candidate_id": "", "score": 0, "reasons": ""}]} — по одной записи на каждого кандидата из списка."#;
+
+        let payload = serde_json::json!({
+            "model": "gpt-4o",
+            "temperature": 0.1,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": format!(
+                    "ВАКАНСИЯ:\n{}\n\nКАНДИДАТЫ ({} шт.):\n{}",
+                    vacancy,
+                    candidates.as_array().map(|a| a.len()).unwrap_or(0),
+                    serde_json::to_string_pretty(candidates).unwrap_or_default()
+                )}
+            ],
+            "response_format": { "type": "json_object" }
+        });
+        self.chat_json_retrying(payload, "vacancy candidate ranking").await
+    }
+
     async fn chat_json_retrying(&self, payload: JsonValue, label: &str) -> Result<JsonValue> {
         match self.chat_openai(payload.clone()).await {
             Ok(v) => Ok(v),
@@ -1636,7 +1769,7 @@ mod tests {
     }
 }
 
-fn render_vacancies(vacancies: &[OneFVacancy]) -> String {
+pub(crate) fn render_vacancies(vacancies: &[OneFVacancy]) -> String {
     const DESCRIPTION_BUDGET: usize = 600;
     const CATALOGUE_BUDGET: usize = 120_000;
 

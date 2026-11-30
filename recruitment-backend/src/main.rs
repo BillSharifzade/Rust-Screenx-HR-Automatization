@@ -210,6 +210,39 @@ async fn main() -> anyhow::Result<()> {
     }
 
     {
+        // Every submitted attempt: AI scores the open answers, writes the
+        // analysis, and the result goes to 1F.
+        let state = app_state.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            loop {
+                match recruitment_backend::services::attempt_check_service::run_due(&state).await {
+                    Ok(n) if n > 0 => continue,
+                    Ok(_) => {}
+                    Err(e) => tracing::error!("Attempt check pass failed: {:?}", e),
+                }
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+        });
+    }
+
+    {
+        // The AI profile of every candidate's current CV (`ai_profile` for 1F).
+        let state = app_state.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(20)).await;
+            loop {
+                match recruitment_backend::services::ai_profile_service::run_due(&state).await {
+                    Ok(n) if n > 0 => continue,
+                    Ok(_) => {}
+                    Err(e) => tracing::error!("AI profile pass failed: {:?}", e),
+                }
+                tokio::time::sleep(Duration::from_secs(30)).await;
+            }
+        });
+    }
+
+    {
         let state = app_state.clone();
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_secs(10)).await;
@@ -552,11 +585,11 @@ async fn main() -> anyhow::Result<()> {
         )
         .route(
             "/api/onef/candidates",
-            get(routes::onef::list_candidates),
+            get(routes::onef::list_candidates).post(routes::onef_candidates::create_candidate),
         )
         .route(
             "/api/onef/candidates/:id",
-            get(routes::onef::get_candidate),
+            get(routes::onef_candidates::get_candidate),
         )
         .route(
             "/api/onef/candidates/:id/attempts",
@@ -579,6 +612,10 @@ async fn main() -> anyhow::Result<()> {
             get(routes::onef::get_test_attempt),
         )
         .route(
+            "/api/onef/attempts/external",
+            post(routes::onef_tests::create_external_attempt),
+        )
+        .route(
             "/api/onef/candidates/:id/status",
             post(routes::onef::update_candidate_status),
         )
@@ -593,6 +630,18 @@ async fn main() -> anyhow::Result<()> {
         .route(
             "/api/onef/tests",
             get(routes::onef::list_tests),
+        )
+        .route(
+            "/api/onef/tests/import",
+            post(routes::onef_tests::import_test),
+        )
+        .route(
+            "/api/onef/tests/:id",
+            get(routes::onef_tests::get_test),
+        )
+        .route(
+            "/api/onef/tests/:id/pdf",
+            get(routes::onef_tests::get_test_pdf),
         )
         .route(
             "/api/onef/invites",
@@ -621,6 +670,10 @@ async fn main() -> anyhow::Result<()> {
         .route(
             "/api/onef/matching/candidate",
             post(routes::onef_vacancies::match_candidate),
+        )
+        .route(
+            "/api/onef/matching/vacancy",
+            post(routes::onef_candidates::match_vacancy),
         )
         .route(
             "/api/onef/interview-forms/recognize",
@@ -693,6 +746,10 @@ async fn main() -> anyhow::Result<()> {
     let upload_path = std::env::var("UPLOADS_DIR").unwrap_or_else(|_| "/app/uploads".to_string());
     info!("Serving uploads from: {}", upload_path);
 
+    if recruitment_backend::middleware::onef_key::configured_key().is_none() {
+        tracing::warn!("ONEF_API_KEY is not set; every /api/onef/* call is refused with 401");
+    }
+
     let app = base_routes
         .merge(integration_api)
         .merge(public_api)
@@ -702,6 +759,10 @@ async fn main() -> anyhow::Result<()> {
         .merge(auth_admin)
         .nest_service("/uploads", tower_http::services::ServeDir::new(upload_path))
         .with_state(app_state)
+        // Every /api/onef/* method, present and future, needs 1F's key.
+        .layer(axum::middleware::from_fn(
+            recruitment_backend::middleware::onef_key::require_onef_key,
+        ))
         .layer(CorsLayer::permissive())
         .layer(TraceLayer::new_for_http())
         .layer(DefaultBodyLimit::max(50 * 1024 * 1024));

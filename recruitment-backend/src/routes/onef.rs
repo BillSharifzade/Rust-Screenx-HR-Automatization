@@ -51,6 +51,11 @@ pub struct OneFCreateInviteRequest {
     pub test_id: Uuid,
     pub expires_in_hours: Option<i64>,
     pub vacancy_id: Option<i64>,
+    /// 1F's vacancy and hiring task, echoed in the attempt's `postTestStatus`.
+    #[serde(default)]
+    pub vacancy_id_1f: Option<serde_json::Value>,
+    #[serde(default)]
+    pub hiring_task_id_1f: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Serialize)]
@@ -428,12 +433,20 @@ pub async fn list_vacancies(
     }
 
     if let Ok(external) = state.koinotinav_service.fetch_vacancies().await {
+        let companies = state.koinotinav_service.fetch_companies().await.unwrap_or_default();
         for v in external {
+            let company = v
+                .company_id
+                .and_then(|id| companies.iter().find(|c| c.id == id))
+                .map(|c| c.title.clone());
             combined.push(serde_json::json!({
                 "id": v.id.to_string(),
                 "title": strip_html_tags(&v.title),
-                "company": v.direction, 
+                "company": company,
+                "company_id": v.company_id,
+                "direction": v.direction,
                 "location": v.city,
+                "city": v.city,
                 "status": "published",
                 "source": "external",
                 "created_at": v.created_at,
@@ -454,17 +467,27 @@ pub async fn get_vacancy(
         }
     }
 
-    if let Ok(ext_id) = id_str.parse::<i64>() {
-        if let Ok(Some(ext_v)) = state.koinotinav_service.fetch_vacancy(ext_id).await {
+    // Read live from the board, not from the cached list of published ones, so
+    // a vacancy taken off the site shows `closed` at once.
+    if let Ok(ext_id) = id_str.trim().parse::<i64>() {
+        if let Some(v) = state.koinotinav_service.fetch_site_vacancy(ext_id).await? {
+            let title = v.title.as_deref().map(strip_html_tags).unwrap_or_default();
             return Ok(Json(json!({
-                "id": ext_v.id.to_string(),
-                "title": strip_html_tags(&ext_v.title),
-                "company": ext_v.direction,
-                "location": ext_v.city,
-                "description": ext_v.content,
-                "status": "published",
+                "id": v.id.to_string(),
+                "title": title,
+                "company": v.company.as_ref().and_then(|c| c.name.clone()),
+                "company_id": v.company.as_ref().map(|c| c.id),
+                "direction": v.category.as_ref().and_then(|c| c.name.clone()),
+                "category_id": v.category.as_ref().map(|c| c.id),
+                "location": v.city,
+                "city": v.city,
+                "description": v.description_html,
+                "status": v.status,
+                "external_id": v.external_id,
+                "url": v.url,
                 "source": "external",
-                "created_at": ext_v.created_at,
+                "published_at": v.published_at,
+                "created_at": v.created_at,
             })));
         }
     }
@@ -561,7 +584,13 @@ pub async fn create_test_invite(
             phone: candidate.phone.clone(),
         },
         expires_in_hours,
-        Some(json!({ "source": "onef", "vacancy_id": payload.vacancy_id })),
+        Some(json!({
+            "source": "onef",
+            "candidate_id": candidate.id,
+            "vacancy_id": payload.vacancy_id,
+            "vacancy_id_1f": crate::routes::onef_tests::id_string(payload.vacancy_id_1f.as_ref()),
+            "hiring_task_id_1f": crate::routes::onef_tests::id_string(payload.hiring_task_id_1f.as_ref()),
+        })),
     ).await?;
     if let Some(telegram_id) = candidate.telegram_id {
         let config = crate::config::get_config();

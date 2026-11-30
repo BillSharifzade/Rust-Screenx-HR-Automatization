@@ -66,7 +66,17 @@ pub async fn get_test_by_id(
     axum::extract::Path(test_id): axum::extract::Path<Uuid>,
 ) -> Result<impl IntoResponse> {
     let test = state.test_service.get_test_by_id(test_id).await?;
-    Ok(Json(test))
+    // Where the test came from and its version, for the admin panel.
+    let (source, version): (Option<String>, i32) =
+        sqlx::query_as("SELECT source, version FROM tests WHERE id = $1")
+            .bind(test_id)
+            .fetch_one(&state.pool)
+            .await?;
+    let mut body = serde_json::to_value(&test)?;
+    body["source"] = json!(source);
+    body["version"] = json!(version);
+    body["read_only"] = json!(source.as_deref() == Some(crate::routes::onef_tests::SOURCE_ONEF));
+    Ok(Json(body))
 }
 
 #[axum::debug_handler]
@@ -76,6 +86,7 @@ pub async fn update_test(
     Json(payload): Json<UpdateTestPayload>,
 ) -> Result<impl IntoResponse> {
     payload.validate()?;
+    refuse_if_from_onef(&state, id).await?;
     let test = state.test_service.update_test(id, payload).await?;
     let response = json!({
         "status": "success",
@@ -117,8 +128,23 @@ pub async fn delete_test(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
 ) -> Result<impl IntoResponse> {
+    refuse_if_from_onef(&state, id).await?;
     state.test_service.delete_test(id).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// A test imported from 1F is edited only in 1F; here it is read-only.
+async fn refuse_if_from_onef(state: &AppState, id: Uuid) -> Result<()> {
+    let source: Option<Option<String>> = sqlx::query_scalar("SELECT source FROM tests WHERE id = $1")
+        .bind(id)
+        .fetch_optional(&state.pool)
+        .await?;
+    if source.flatten().as_deref() == Some(crate::routes::onef_tests::SOURCE_ONEF) {
+        return Err(crate::error::Error::Conflict(
+            "Тест импортирован из 1Ф: изменить или удалить его можно только в 1Ф".into(),
+        ));
+    }
+    Ok(())
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -339,6 +365,11 @@ pub async fn get_test_attempt_by_id(
         "presentation_grade": attempt.presentation_grade,
         "presentation_grade_comment": attempt.presentation_grade_comment,
         "metadata": attempt.metadata,
+        "channel": attempt.channel,
+        "external_attempt_id": attempt.external_attempt_id,
+        "test_version": attempt.test_version,
+        "check_status": attempt.check_status,
+        "analysis": attempt.analysis,
     });
     Ok(Json(resp))
 }
@@ -825,6 +856,14 @@ pub async fn grade_test_answer(
     payload.validate()?;
     let svc = crate::services::attempt_service::AttemptService::new(state.pool.clone());
     let attempt = svc.grade_answer(attempt_id, payload.question_id, payload.is_correct).await?;
+
+    // Once HR has checked the last open answer, 1F gets the final result.
+    if attempt.status == "completed" {
+        let st = state.clone();
+        tokio::spawn(async move {
+            crate::services::attempt_check_service::notify(&st, attempt_id).await;
+        });
+    }
 
     if attempt.status == "completed" {
          if let Some(telegram_id) = attempt.candidate_telegram_id {

@@ -1,7 +1,7 @@
 # 1F Integration Documentation
 
-**Version:** 1.3  
-**Last Updated:** 2026-08-21  
+**Version:** 1.4  
+**Last Updated:** 2026-11-30  
 **Target Audience:** 1F Developers / Integrators
 
 ---
@@ -12,7 +12,9 @@ The OneF (1F) integration allows for real-time synchronization of recruitment da
 All dedicated OneF endpoints are hosted at: `https://your-recruitment-domain.com/api/onef/`
 
 ### Authentication
-Currently, the OneF API routes are protected by a rate-limiting layer. Ensure your requests do not exceed the configured `INTEGRATION_RPS` (default: 10 requests per second). Authenticated access via API keys is planned for future versions.
+Every `/api/onef/*` method needs the header `X-OneF-Key`: the same key 1F uses for its own `siteVacancy` action (platform env `ONEF_API_KEY`; `ONEF_INBOUND_KEY` overrides it for this direction). Without it, or with a wrong one, the answer is `401`. With no key configured on the platform every call is refused.
+
+Errors are `{"detail": "<Russian sentence>", "error": "<same>"}` with a matching status (400, 401, 404, 409, 5xx). Requests are also rate limited to `INTEGRATION_RPS` (default 10 per second).
 
 ---
 
@@ -106,7 +108,9 @@ Triggered when an HR manager updates a candidate's status.
 ```
 
 ### 2.4 Test Status Changed (`test_status_changed`)
-Triggered when a candidate starts or submits a test.
+Sent for every attempt (Telegram, office, paper) to `postTestStatus`: when it starts (`in_progress`, no score), once it has been checked, and again when HR finishes reviewing an answer the AI could not score. Besides the fields below, each event carries `event`, `attempt_id`, `external_attempt_id` (null for Telegram), `hiring_task_id_1f`, `vacancy_id_1f`, `test_external_id`, `test_version`, `channel`, `status`, `score`, `max_score`, `percent`, `passed`, `analysis` (the AI's 3–5 sentence conclusion) and `questions` (`[{name, correct, points, max_points}]`). See §3.9 and `OneFTestResultEvent` in the Swagger file.
+
+The older shape, still sent alongside:
 ```json
 {
   "requestBody": {
@@ -413,6 +417,79 @@ with Vision instead, and still produce a full profile.
 *   `POST /matching/sync` — force a refresh instead of waiting for the timer. Use after
     publishing or editing a vacancy in 1F. Returns counts of what changed. An empty
     response from 1F is treated as a fault and leaves the catalogue untouched.
+
+## 3.9 Tests Written in 1F
+
+Since 2026-11-30 tests are authored in 1F's survey editor (SurveyJS) and imported here.
+
+| Method | What it does |
+|---|---|
+| `POST /tests/import` | Stores a test, or a newer version of it. Key: `external_id`. Same version again → `200`, nothing changes; higher → new questions for new invitations; lower → `409`. |
+| `GET /tests/{id}` | The test (`id` = HRM `test_id` or the 1F `external_id`). `?format=surveyjs` returns the import shape with right answers and points, also for HRM's own tests. |
+| `GET /tests/{id}/pdf` | Paper version: questions and options, no answers, lines for name and date. |
+| `POST /attempts/external` | Answers from the office or paper, by question `name`. Key: `external_attempt_id`. `202 {"attempt_id", "status": "checking"}`. |
+| `POST /invites` | As before, plus optional `vacancy_id_1f` and `hiring_task_id_1f`, echoed in `postTestStatus`. |
+
+**Question types.**
+- Supported: `radiogroup`, `checkbox`, `dropdown`, `boolean`, `rating`, `text`, `comment`. Panels are flattened.
+- Any other type is refused with `400`, naming the question.
+- `correctAnswer` is the right answer and `score` the points (1 if absent).
+- A choice question without `correctAnswer` is a survey item worth 0.
+- A `checkbox` question counts only when exactly the right options are ticked.
+- `text` with a `correctAnswer` is compared as text, ignoring case and spaces.
+- `text` and `comment` questions without a `correctAnswer` are scored by the AI.
+- A question is required unless it has `isRequired: false`.
+
+**Versions.** Every version is kept. An attempt is checked against the version it was taken on: the snapshot taken when the candidate was invited, or `test_version` in `/attempts/external`. In the HRM admin panel an imported test is read-only: editing or deleting it answers `409`.
+
+**The check.** It runs in the background, usually within a minute:
+1. Choice questions are scored.
+2. The AI scores open answers from 0 to the question's points. An open answer counts as `correct` at half its points or more.
+3. The AI writes the analysis.
+4. The result goes to 1F as `postTestStatus`.
+
+If the AI is unavailable, the check is tried 3 times. After that the attempt is sent without `analysis` and with `status: needs_review`. When HR then grades the open answer, the final result is sent again.
+
+The candidate's test page no longer receives right answers.
+
+## 3.10 Candidates Entered in 1F and the AI Profile
+
+`POST /candidates` takes `multipart/form-data` with these fields:
+- `external_id`, `full_name`, `email`, `phone` and `source` (3) are required;
+- `birth_date` is optional;
+- `file` is the CV.
+
+A candidate already known by `external_id`, e-mail or phone is returned (`200`, `created: false`), and their CV is replaced if a file was sent. Phone numbers are compared by digits only. A new candidate is `201`. The reply is `{"candidate_id", "created", "analysis": "queued" | "ready" | "no_resume" | "failed"}`.
+
+`GET /candidates/{id}` now also returns:
+- `external_id` (the 1F card number);
+- `source`: 1 for the bot, 2 for the site, 3 for 1F;
+- `dob`, `city`, `cv_full_url`;
+- `ai_profile`, the AI's reading of the current CV.
+
+`ai_profile` holds:
+- `status`: `ready`, `processing`, `failed` or `no_resume`;
+- `main_field`, `total_experience_months` and `summary`;
+- `experience`: one entry per job, each `{company, position, start "YYYY-MM", end (null = works there now), months, duties}`;
+- `certificates`;
+- preliminary `education`, `languages` and `skills`.
+
+A background job reads every CV and reads it again when a newer one arrives. Months are counted from the dates, with overlapping jobs counted once. Nothing absent from the CV is filled in.
+
+## 3.11 Best Candidates for a 1F Vacancy
+
+`POST /matching/vacancy` takes `{"vacancy_id_1f": "150123", "top_n": 5, "scope": "all" | "applicants", "force": false}`.
+- **Finding the vacancy:** by its 1F number, in 1F's catalogue first, otherwise on the job site by `external_id`.
+- **Pool:** candidates with a ready `ai_profile`. `accepted`, `rejected` and `blacklisted` candidates are never offered. `applicants` limits the pool to those who applied to the vacancy.
+- **Reply:** `candidates: [{candidate_id, external_id, full_name, score, reasons}]`, best first, plus `pool_size` and `without_profile`.
+- **Speed:** the ranking is cached until the vacancy or the pool changes. A cold call may take up to 60 s.
+
+## 3.12 Vacancy Card
+
+`GET /vacancies/{id}` reads the job site live:
+- `company` is the company name, and `direction` the category;
+- `status` is the real one (`published`, `closed`, `draft`), so a vacancy taken off the site shows `closed` at once;
+- `external_id`, `url`, `company_id` and `category_id` are also returned.
 
 ## 3.7 Interview Form Recognition (Handwritten Sheets)
 

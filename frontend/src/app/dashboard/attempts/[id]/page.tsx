@@ -45,6 +45,8 @@ interface GradedAnswer {
     max_points: number;
     explanation?: string;
     needs_review?: boolean;
+    /** Why the AI gave an open answer its points. */
+    ai_comment?: string;
 }
 
 interface AttemptDetails {
@@ -75,6 +77,12 @@ interface AttemptDetails {
     presentation_grade?: number;
     presentation_grade_comment?: string;
     metadata?: any;
+    /** telegram, or office / paper for answers entered in 1F. */
+    channel?: string;
+    external_attempt_id?: string;
+    /** The AI check: pending, done, or failed (open answers left for HR). */
+    check_status?: string;
+    analysis?: string;
 }
 
 export default function AttemptDetailsPage() {
@@ -186,8 +194,25 @@ export default function AttemptDetailsPage() {
                             {attempt.passed ? t('dashboard.attempts.labels.passed') : t('dashboard.attempts.labels.failed')}
                         </Badge>
                     )}
+                    {attempt.channel && attempt.channel !== 'telegram' && (
+                        <Badge variant="outline">{attempt.channel === 'paper' ? t('dashboard.attempts.channels.paper') : t('dashboard.attempts.channels.office')}</Badge>
+                    )}
+                    {attempt.check_status === 'pending' && (
+                        <Badge variant="outline" className="border-amber-500 text-amber-600">{t('dashboard.attempts.ai_checking')}</Badge>
+                    )}
                 </div>
             </div>
+
+            {attempt.analysis && (
+                <Card className="border-primary/10">
+                    <CardHeader className="pb-2">
+                        <CardTitle className="text-base">{t('dashboard.attempts.ai_analysis')}</CardTitle>
+                    </CardHeader>
+                    <CardContent>
+                        <p className="text-sm leading-relaxed whitespace-pre-wrap">{attempt.analysis}</p>
+                    </CardContent>
+                </Card>
+            )}
 
             <div className="grid gap-6 md:grid-cols-3">
                 {/* Candidate Info */}
@@ -520,7 +545,11 @@ export default function AttemptDetailsPage() {
                                                         {answer.is_correct ? <CheckCircle className="h-5 w-5" /> : <XCircle className="h-5 w-5" />}
                                                     </div>
                                                     <p className="font-mono whitespace-pre-wrap break-words w-full">
-                                                        {typeof answer.candidate_answer === 'object' ? JSON.stringify(answer.candidate_answer) : (answer.candidate_answer || t('dashboard.attempts.solution.no_answer'))}
+                                                        {Array.isArray(answer.candidate_answer)
+                                                            ? (answer.candidate_answer.length ? answer.candidate_answer.join(', ') : t('dashboard.attempts.solution.no_answer'))
+                                                            : typeof answer.candidate_answer === 'object' && answer.candidate_answer !== null
+                                                                ? JSON.stringify(answer.candidate_answer)
+                                                                : (answer.candidate_answer || t('dashboard.attempts.solution.no_answer'))}
                                                     </p>
                                                 </div>
                                             </div>
@@ -535,11 +564,21 @@ export default function AttemptDetailsPage() {
                                                 </div>
                                                 <div className="p-4 rounded-xl border-2 border-green-500/30 bg-green-500/10 text-green-800 dark:text-green-200 text-sm shadow-inner min-h-[100px] flex items-center overflow-hidden">
                                                     <p className="font-mono font-bold whitespace-pre-wrap break-words w-full">
-                                                        {typeof answer.correct_answer === 'object' ? JSON.stringify(answer.correct_answer) : (answer.correct_answer || t('common.not_applicable'))}
+                                                        {Array.isArray(answer.correct_answer)
+                                                            ? answer.correct_answer.join(', ')
+                                                            : typeof answer.correct_answer === 'object' && answer.correct_answer !== null
+                                                                ? JSON.stringify(answer.correct_answer)
+                                                                : (answer.correct_answer || t('common.not_applicable'))}
                                                     </p>
                                                 </div>
                                             </div>
                                         </div>
+
+                                        {answer.ai_comment && (
+                                            <p className="text-sm text-muted-foreground leading-relaxed">
+                                                <span className="font-semibold">{t('dashboard.attempts.ai_comment')}:</span> {answer.ai_comment}
+                                            </p>
+                                        )}
 
                                         {answer.explanation && (
                                             <div className="flex gap-3 p-4 rounded-xl bg-blue-500/5 border border-blue-500/10 text-blue-700 dark:text-blue-300">

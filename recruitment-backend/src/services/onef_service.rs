@@ -472,6 +472,21 @@ impl OneFService {
         Ok(())
     }
 
+    /// Sends a ready `postTestStatus` body (see `attempt_check_service::test_event`).
+    pub async fn notify_test_event(&self, body: serde_json::Value) {
+        if self.base_urls.is_empty() {
+            return;
+        }
+        let urls: Vec<String> = self.base_urls.iter()
+            .map(|base| format!("{}{}", base, PATH_POST_TEST_STATUS))
+            .collect();
+        info!(
+            "Pushing test result to 1F: attempt {} status {} → {} target(s)",
+            body["attempt_id"], body["status"], urls.len()
+        );
+        self.fan_out_post(&urls, &json!({ "requestBody": body }), "test_status").await;
+    }
+
     pub async fn notify_candidate_status(
         &self,
         candidate_id: uuid::Uuid,

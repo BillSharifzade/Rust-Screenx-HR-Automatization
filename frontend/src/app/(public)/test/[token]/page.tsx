@@ -9,6 +9,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
+import { Checkbox } from '@/components/ui/checkbox';
 import { toast } from 'sonner';
 import { Clock, AlertCircle, CheckCircle2, PlayCircle, Loader2, Upload, FileCheck, Trash2, Link2, ListChecks, Presentation, ShieldAlert, ShieldX } from 'lucide-react';
 import { cn, FormattedText } from '@/lib/utils';
@@ -19,11 +20,37 @@ import { ModeToggle } from '@/components/mode-toggle';
 // Types (should actully be in generic types file)
 interface Question {
     id: number;
-    type: 'multiple_choice' | 'short_answer' | 'code';
+    type: 'multiple_choice' | 'multiple_select' | 'short_answer' | 'code';
     question: string;
+    description?: string;
     options?: string[];
     min_words?: number;
+    /** How a test imported from 1F (SurveyJS) draws it: dropdown, boolean, rating, text, comment… */
+    display?: string;
+    /** Imported questions may be optional; the platform's own are always required. */
+    required?: boolean;
+    /** Shortest open answer accepted; 20 characters unless the question says otherwise. */
+    min_chars?: number;
 }
+
+const isEmptyAnswer = (ans: unknown) =>
+    ans === undefined || ans === null ||
+    (typeof ans === 'string' && ans.trim() === '') ||
+    (Array.isArray(ans) && ans.length === 0);
+
+/** Missing although the question must be answered. */
+const isMissing = (q: Question | undefined, ans: unknown) => q?.required !== false && isEmptyAnswer(ans);
+
+/** An open answer shorter than the question allows. */
+const isTooShort = (q: Question | undefined, ans: unknown) =>
+    q?.type === 'short_answer' && !isEmptyAnswer(ans) && String(ans).trim().length < (q.min_chars ?? 20);
+
+/** The answer as the server stores it: an option index, a list of them, or text. */
+const toPayload = (q: Question | undefined, val: unknown) => {
+    if (q?.type === 'multiple_choice') return parseInt(val as string);
+    if (q?.type === 'multiple_select') return (Array.isArray(val) ? val : []).map((v) => Number(v));
+    return val;
+};
 
 interface TestData {
     test: {
@@ -129,11 +156,8 @@ export default function TestPage() {
     // Answer Save Mutation (Question-based only)
     const answerMutation = useMutation({
         mutationFn: (payload: { question_id: number; answer: any }) => {
-            let finalAnswer = payload.answer;
             const q = questions.find(q => q.id === payload.question_id);
-            if (q?.type === 'multiple_choice') {
-                finalAnswer = parseInt(payload.answer as string);
-            }
+            const finalAnswer = toPayload(q, payload.answer);
 
             return apiFetch(`/api/public/tests/${token}/answer`, {
                 method: 'PATCH',
@@ -153,14 +177,11 @@ export default function TestPage() {
             if (!overrideStatus) {
                 for (const q of questions) {
                     const ans = answers[q.id];
-                    if (ans === undefined || ans === null || (typeof ans === 'string' && ans.trim() === '')) {
+                    if (isMissing(q, ans)) {
                         throw new Error(t('test.answer_required'));
                     }
-                    if (q.type === 'short_answer') {
-                        const answer = answers[q.id] || '';
-                        if (answer.trim().length < 20) {
-                            throw new Error(t('test.answer_too_short'));
-                        }
+                    if (isTooShort(q, ans)) {
+                        throw new Error(t('test.answer_too_short'));
                     }
                 }
             }
@@ -168,10 +189,7 @@ export default function TestPage() {
             const payload = Object.entries(answers).map(([qidStr, val]) => {
                 const qid = parseInt(qidStr);
                 const q = questions.find(q => q.id === qid);
-                let finalAnswer = val;
-                if (q?.type === 'multiple_choice') {
-                    finalAnswer = parseInt(val as string);
-                }
+                const finalAnswer = toPayload(q, val);
                 return {
                     question_id: qid,
                     answer: finalAnswer,
@@ -257,10 +275,7 @@ export default function TestPage() {
             const payload = Object.entries(answers).map(([qidStr, val]) => {
                 const qid = parseInt(qidStr);
                 const q = questions.find(q => q.id === qid);
-                let finalAnswer = val;
-                if (q?.type === 'multiple_choice') {
-                    finalAnswer = parseInt(val as string);
-                }
+                const finalAnswer = toPayload(q, val);
                 return {
                     question_id: qid,
                     answer: finalAnswer,
@@ -862,11 +877,78 @@ export default function TestPage() {
                                     <CardTitle className="text-xl leading-relaxed">
                                         <FormattedText text={currentQ.question} />
                                     </CardTitle>
+                                    {currentQ.description && (
+                                        <p className="text-sm text-muted-foreground leading-relaxed">{currentQ.description}</p>
+                                    )}
                                 </div>
                             </div>
                         </CardHeader>
                         <CardContent className="pt-8 pb-8 space-y-8">
-                            {currentQ.type === 'multiple_choice' && currentQ.options && (
+                            {currentQ.type === 'multiple_choice' && currentQ.options && currentQ.display === 'dropdown' && (
+                                <select
+                                    key={currentQ.id}
+                                    value={answers[currentQ.id] ?? ""}
+                                    onChange={(e) => {
+                                        const val = e.target.value;
+                                        setAnswers(prev => ({ ...prev, [currentQ.id]: val }));
+                                        if (val !== "") answerMutation.mutate({ question_id: currentQ.id, answer: val });
+                                    }}
+                                    className="w-full h-12 rounded-lg border border-input bg-background px-4 text-base focus:outline-none focus:ring-2 focus:ring-ring"
+                                >
+                                    <option value="" disabled>{t('test.choose_option')}</option>
+                                    {currentQ.options.map((opt, idx) => (
+                                        <option key={idx} value={idx.toString()}>{opt}</option>
+                                    ))}
+                                </select>
+                            )}
+
+                            {currentQ.type === 'multiple_choice' && currentQ.options && currentQ.display === 'rating' && (
+                                <div key={currentQ.id} className="flex flex-wrap gap-2">
+                                    {currentQ.options.map((opt, idx) => (
+                                        <Button
+                                            key={idx}
+                                            type="button"
+                                            variant={answers[currentQ.id] === idx.toString() ? "default" : "outline"}
+                                            className="h-12 min-w-12 text-base"
+                                            onClick={() => {
+                                                const val = idx.toString();
+                                                setAnswers(prev => ({ ...prev, [currentQ.id]: val }));
+                                                answerMutation.mutate({ question_id: currentQ.id, answer: val });
+                                            }}
+                                        >
+                                            {opt}
+                                        </Button>
+                                    ))}
+                                </div>
+                            )}
+
+                            {currentQ.type === 'multiple_select' && currentQ.options && (
+                                <div key={currentQ.id} className="space-y-4">
+                                    <p className="text-sm text-muted-foreground">{t('test.choose_several')}</p>
+                                    {currentQ.options.map((opt, idx) => {
+                                        const picked: number[] = Array.isArray(answers[currentQ.id]) ? answers[currentQ.id] : [];
+                                        const checked = picked.includes(idx);
+                                        const toggle = () => {
+                                            const next = checked ? picked.filter(i => i !== idx) : [...picked, idx].sort((a, b) => a - b);
+                                            setAnswers(prev => ({ ...prev, [currentQ.id]: next }));
+                                            answerMutation.mutate({ question_id: currentQ.id, answer: next });
+                                        };
+                                        return (
+                                            <div key={idx} onClick={toggle} className={cn(
+                                                "flex items-center space-x-3 p-4 rounded-lg border transition-all hover:bg-muted/50 cursor-pointer",
+                                                checked ? "border-primary bg-primary/5 ring-1 ring-primary" : "border-transparent bg-muted/20"
+                                            )}>
+                                                <Checkbox checked={checked} onCheckedChange={toggle} onClick={(e) => e.stopPropagation()} id={`chk-${idx}`} className="h-5 w-5" />
+                                                <Label htmlFor={`chk-${idx}`} onClick={(e) => e.stopPropagation()} className="flex-1 cursor-pointer text-base font-normal leading-relaxed">
+                                                    {opt}
+                                                </Label>
+                                            </div>
+                                        );
+                                    })}
+                                </div>
+                            )}
+
+                            {currentQ.type === 'multiple_choice' && currentQ.options && currentQ.display !== 'dropdown' && currentQ.display !== 'rating' && (
                                 <RadioGroup
                                     key={currentQ.id}
                                     value={answers[currentQ.id] ?? ""}
@@ -890,7 +972,24 @@ export default function TestPage() {
                                 </RadioGroup>
                             )}
 
-                            {currentQ.type === 'short_answer' && (
+                            {currentQ.type === 'short_answer' && currentQ.display === 'text' && (
+                                <div className="space-y-4" key={currentQ.id}>
+                                    <Input
+                                        placeholder={t('test.placeholder_answer')}
+                                        className="h-12 text-lg px-4"
+                                        value={answers[currentQ.id] ?? ""}
+                                        onChange={(e) => {
+                                            const val = e.target.value;
+                                            setAnswers(prev => ({ ...prev, [currentQ.id]: val }));
+                                        }}
+                                        onBlur={(e) => {
+                                            answerMutation.mutate({ question_id: currentQ.id, answer: e.target.value });
+                                        }}
+                                    />
+                                </div>
+                            )}
+
+                            {currentQ.type === 'short_answer' && currentQ.display !== 'text' && (
                                 <div className="space-y-4" key={currentQ.id}>
                                     <Textarea
                                         placeholder={t('test.placeholder_answer')}
@@ -935,7 +1034,7 @@ export default function TestPage() {
                                     className={cn(
                                         "h-2 w-2 rounded-full shrink-0",
                                         i === currentQuestionIndex ? "bg-primary" :
-                                            answers[questions[i].id] ? "bg-primary/40" : "bg-muted-foreground/20"
+                                            !isEmptyAnswer(answers[questions[i].id]) ? "bg-primary/40" : "bg-muted-foreground/20"
                                     )}
                                 />
                             ))}
@@ -948,11 +1047,11 @@ export default function TestPage() {
                                 onClick={() => {
                                     const q = questions[currentQuestionIndex];
                                     const ans = answers[q.id];
-                                    if (ans === undefined || ans === null || (typeof ans === 'string' && ans.trim() === '')) {
+                                    if (isMissing(q, ans)) {
                                         toast.error(t('test.answer_required'));
                                         return;
                                     }
-                                    if (q.type === 'short_answer' && String(ans).trim().length < 20) {
+                                    if (isTooShort(q, ans)) {
                                         toast.error(t('test.answer_too_short'));
                                         return;
                                     }
@@ -968,11 +1067,11 @@ export default function TestPage() {
                                 onClick={() => {
                                     const q = questions[currentQuestionIndex];
                                     const ans = answers[q.id];
-                                    if (ans === undefined || ans === null || (typeof ans === 'string' && ans.trim() === '')) {
+                                    if (isMissing(q, ans)) {
                                         toast.error(t('test.answer_required'));
                                         return;
                                     }
-                                    if (q.type === 'short_answer' && String(ans).trim().length < 20) {
+                                    if (isTooShort(q, ans)) {
                                         toast.error(t('test.answer_too_short'));
                                         return;
                                     }

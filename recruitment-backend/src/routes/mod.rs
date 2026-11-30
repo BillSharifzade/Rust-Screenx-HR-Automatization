@@ -13,3 +13,5 @@ pub mod koinotinav;
 pub mod onef;
 pub mod onef_vacancies;
 pub mod responses;
+pub mod onef_tests;
+pub mod onef_candidates;

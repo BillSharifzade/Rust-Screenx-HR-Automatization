@@ -21,6 +21,8 @@ fn default_points() -> i32 {
 #[serde(rename_all = "snake_case")]
 pub enum QuestionType {
     MultipleChoice,
+    /// Several right options (SurveyJS `checkbox`), imported from 1F.
+    MultipleSelect,
     Code,
     ShortAnswer,
 }

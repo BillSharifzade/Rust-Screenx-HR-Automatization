@@ -41,4 +41,19 @@ pub struct TestAttempt {
     pub created_at: Option<DateTime<Utc>>,
     pub updated_at: Option<DateTime<Utc>>,
     pub last_heartbeat_at: Option<DateTime<Utc>>,
+    /// `telegram`, or `office` / `paper` for answers entered in 1F.
+    #[sqlx(default)]
+    pub channel: Option<String>,
+    /// 1F's number for an attempt entered there.
+    #[sqlx(default)]
+    pub external_attempt_id: Option<String>,
+    /// The version of an imported test the attempt was taken on.
+    #[sqlx(default)]
+    pub test_version: Option<i32>,
+    /// The AI check: `pending`, `done`, or `failed` (left for HR).
+    #[sqlx(default)]
+    pub check_status: Option<String>,
+    /// The AI's short conclusion on the attempt, sent to 1F.
+    #[sqlx(default)]
+    pub analysis: Option<String>,
 }
