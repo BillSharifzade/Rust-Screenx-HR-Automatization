@@ -426,6 +426,61 @@ pub fn survey_from_questions(questions: &JsonValue) -> JsonValue {
     json!({ "pages": [{ "name": "page1", "elements": elements }] })
 }
 
+/// One candidate's copy of the questions: question order and/or option order
+/// shuffled as the test asks, right answers remapped so the copy grades
+/// correctly. Yes/no and rating scales keep their order.
+pub fn shuffled<R: rand::Rng>(questions: &JsonValue, shuffle_questions: bool, shuffle_options: bool, rng: &mut R) -> JsonValue {
+    use rand::seq::SliceRandom;
+    let Some(items) = questions.as_array() else {
+        return questions.clone();
+    };
+    let mut items = items.clone();
+    if shuffle_options {
+        for q in items.iter_mut() {
+            let kind = q.get("type").and_then(JsonValue::as_str).unwrap_or("");
+            let display = q.get("display").and_then(JsonValue::as_str).unwrap_or("");
+            if !matches!(kind, "multiple_choice" | "multiple_select") || matches!(display, "boolean" | "rating") {
+                continue;
+            }
+            let Some(options) = q.get("options").and_then(JsonValue::as_array).cloned() else {
+                continue;
+            };
+            let mut order: Vec<usize> = (0..options.len()).collect();
+            order.shuffle(rng);
+            // new position of each old index
+            let mut moved = vec![0usize; order.len()];
+            for (new_pos, old) in order.iter().enumerate() {
+                moved[*old] = new_pos;
+            }
+            q["options"] = json!(order.iter().map(|&i| options[i].clone()).collect::<Vec<_>>());
+            if let Some(values) = q.get("option_values").and_then(JsonValue::as_array).cloned() {
+                if values.len() == order.len() {
+                    q["option_values"] = json!(order.iter().map(|&i| values[i].clone()).collect::<Vec<_>>());
+                }
+            }
+            if let Some(c) = q.get("correct_answer").and_then(JsonValue::as_i64) {
+                if c >= 0 && (c as usize) < moved.len() {
+                    q["correct_answer"] = json!(moved[c as usize]);
+                }
+            }
+            if let Some(cs) = q.get("correct_answers").and_then(JsonValue::as_array).cloned() {
+                let mut remapped: Vec<usize> = cs
+                    .iter()
+                    .filter_map(JsonValue::as_u64)
+                    .filter(|&c| (c as usize) < moved.len())
+                    .map(|c| moved[c as usize])
+                    .collect();
+                remapped.sort_unstable();
+                q["correct_answers"] = json!(remapped);
+            }
+        }
+    }
+    if shuffle_questions {
+        items.shuffle(rng);
+    }
+    JsonValue::Array(items)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -514,6 +569,34 @@ mod tests {
             for key in ["type", "name", "options", "correct_answer", "correct_answers", "points", "correct_text", "required"] {
                 assert_eq!(a.get(key), b.get(key), "{} of {}", key, a["name"]);
             }
+        }
+    }
+
+    #[test]
+    fn a_shuffled_copy_still_grades_right() {
+        use rand::SeedableRng;
+        let qs = json!(questions_from_survey(&sample()).unwrap());
+        for seed in 0..20u64 {
+            let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
+            let copy = shuffled(&qs, true, true, &mut rng);
+            let items = copy.as_array().unwrap();
+            assert_eq!(items.len(), 7);
+            // The right option text is the same whatever its new place.
+            let q1 = items.iter().find(|q| q["name"] == "q1").unwrap();
+            let i = q1["correct_answer"].as_u64().unwrap() as usize;
+            assert_eq!(q1["options"][i], "Душанбе");
+            let q2 = items.iter().find(|q| q["name"] == "q2").unwrap();
+            let picked: Vec<&str> = q2["correct_answers"].as_array().unwrap().iter()
+                .map(|i| q2["options"][i.as_u64().unwrap() as usize].as_str().unwrap()).collect();
+            let mut picked = picked; picked.sort();
+            assert_eq!(picked, vec!["Два", "Четыре"]);
+            let q3 = items.iter().find(|q| q["name"] == "q3").unwrap();
+            assert_eq!(q3["options"], json!(["Да", "Нет"]));
+            // Answers by name still map onto the shuffled copy.
+            let answers = answers_by_name(items, json!([{"name": "q1", "value": "Душанбе"}]).as_array().unwrap()).unwrap();
+            let g = crate::services::test_grading::grade(items, &answers);
+            let q1g = g.answers.iter().find(|a| a["name"] == "q1").unwrap();
+            assert_eq!(q1g["is_correct"], true);
         }
     }
 

@@ -59,7 +59,13 @@ impl AttemptService {
         let access_token = generate_access_token(32);
         let expires_at: DateTime<Utc> = Utc::now() + Duration::hours(expires_in_hours);
 
-        let mut questions_snapshot = test.questions.clone();
+        // Each candidate gets their own order when the test asks for it.
+        let mut questions_snapshot = crate::services::survey::shuffled(
+            &test.questions,
+            test.shuffle_questions.unwrap_or(false),
+            test.shuffle_options.unwrap_or(false),
+            &mut rand::thread_rng(),
+        );
         if test.test_type.as_deref() == Some("presentation") {
             questions_snapshot = json!({
                 "test_type": "presentation",
