@@ -78,6 +78,8 @@ fn is_quota_exhausted(body: &str) -> bool {
 }
 
 const MIN_EXTRACTABLE_CV_CHARS: usize = 100;
+/// Named in vacancy texts when Telegram cannot be asked for the bot's name.
+const FALLBACK_BOT_USERNAME: &str = "koinot_recruitment_bot";
 
 const CANDIDATE_PROFILE_PROMPT: &str = r#"You are an HR analyst extracting a structured profile from a candidate's CV.
 
@@ -440,7 +442,10 @@ Rules:
             "response_format": { "type": "json_object" }
         });
 
-        let bot_cta = "\n\n📲 Для подачи заявки обязательно напишите нашему боту в Telegram: @koinot_dhr_bot";
+        let bot_cta = format!(
+            "\n\n📲 Для подачи заявки обязательно напишите нашему боту в Telegram: @{}",
+            self.bot_username().await
+        );
 
         match self.chat_openai(ai_payload).await {
             Ok(resp) => {
@@ -1254,6 +1259,44 @@ Return JSON:
             points: q.points,
             details: q.details.clone(),
         }).collect()
+    }
+
+    /// The @username of the bot this server runs, so a vacancy text never
+    /// names a bot that is no longer ours. Asked from Telegram once and kept;
+    /// `TELEGRAM_BOT_USERNAME` overrides it.
+    async fn bot_username(&self) -> String {
+        static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        if let Some(name) = NAME.get() {
+            return name.clone();
+        }
+        let from_env = std::env::var("TELEGRAM_BOT_USERNAME")
+            .ok()
+            .map(|n| n.trim().trim_start_matches('@').to_string())
+            .filter(|n| !n.is_empty());
+        if let Some(name) = from_env {
+            return NAME.get_or_init(|| name).clone();
+        }
+        let token = crate::config::get_config().telegram_bot_token.trim().to_string();
+        if !token.is_empty() {
+            let asked = self
+                .client
+                .get(format!("https://api.telegram.org/bot{}/getMe", token))
+                .timeout(Duration::from_secs(10))
+                .send()
+                .await;
+            match asked {
+                Ok(resp) => match resp.json::<JsonValue>().await {
+                    Ok(me) => {
+                        if let Some(name) = me["result"]["username"].as_str().filter(|n| !n.is_empty()) {
+                            return NAME.get_or_init(|| name.to_string()).clone();
+                        }
+                    }
+                    Err(e) => tracing::warn!("Telegram getMe unreadable: {}", e.without_url()),
+                },
+                Err(e) => tracing::warn!("Telegram getMe failed: {}", e.without_url()),
+            }
+        }
+        FALLBACK_BOT_USERNAME.to_string()
     }
 
     fn fallback_vacancy_description(&self, payload: &GenerateVacancyDescriptionPayload) -> String {
