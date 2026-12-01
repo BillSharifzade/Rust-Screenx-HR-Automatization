@@ -100,52 +100,7 @@ async fn main() -> anyhow::Result<()> {
         }
     }
 
-    {
-        tokio::spawn(async move {
-            loop {
-                let config = get_config();
-                let bot_token = config.telegram_bot_token.clone();
-                let target_webhook_url = format!("{}/api/webhook/telegram", config.webapp_url);
-                
-                if !bot_token.is_empty() && !config.webapp_url.is_empty() {
-                    info!("Checking Telegram webhook status...");
-                    
-                    match reqwest::get(format!("https://api.telegram.org/bot{}/getWebhookInfo", bot_token)).await {
-                        Ok(resp) => {
-                            if let Ok(info) = resp.json::<serde_json::Value>().await {
-                                let current_url = info["result"]["url"].as_str().unwrap_or("");
-                                
-                                if current_url == target_webhook_url {
-                                    info!("Telegram webhook is already up to date: {}", current_url);
-                                } else {
-                                    info!("Updating Telegram webhook: '{}' -> '{}'", current_url, target_webhook_url);
-                                    let set_url = format!(
-                                        "https://api.telegram.org/bot{}/setWebhook?url={}",
-                                        bot_token, target_webhook_url
-                                    );
-                                    match reqwest::get(&set_url).await {
-                                        Ok(set_resp) => {
-                                            if set_resp.status().is_success() {
-                                                info!("Telegram webhook registered successfully");
-                                            } else {
-                                                tracing::warn!("Failed to register Telegram webhook: {:?}", set_resp.status());
-                                            }
-                                        }
-                                        Err(e) => tracing::warn!("Failed to send setWebhook request: {:?}", e),
-                                    }
-                                }
-                            }
-                        }
-                        Err(e) => tracing::warn!("Could not check Telegram webhook status: {:?}", e),
-                    }
-                } else {
-                    tracing::warn!("Telegram bot token or webapp URL is missing, skipping webhook registration");
-                }
-                
-                tokio::time::sleep(Duration::from_secs(1800)).await;
-            }
-        });
-    }
+    tokio::spawn(keep_telegram_webhook());
 
     {
         let state = app_state.clone();
@@ -777,4 +732,82 @@ async fn main() -> anyhow::Result<()> {
     .await?;
 
     Ok(())
+}
+
+/// Keeps the bot's webhook on this server. Another deployment that still holds
+/// the bot token (hrb.kit.tj) points the webhook at itself from time to time,
+/// and while it does, every message to the bot goes there instead. So the
+/// webhook is checked every minute (`TELEGRAM_WEBHOOK_CHECK_SECS`, at least
+/// 15) and taken back at once; updates Telegram could not deliver meanwhile
+/// are kept and arrive here. The token never reaches the logs.
+async fn keep_telegram_webhook() {
+    let config = get_config();
+    let token = config.telegram_bot_token.trim().to_string();
+    let base = config.webapp_url.trim().trim_end_matches('/').to_string();
+    if token.is_empty() || base.is_empty() {
+        tracing::warn!("Telegram bot token or webapp URL is missing, skipping webhook registration");
+        return;
+    }
+    let target = format!("{}/api/webhook/telegram", base);
+    let every = std::env::var("TELEGRAM_WEBHOOK_CHECK_SECS")
+        .ok()
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .filter(|s| *s >= 15)
+        .unwrap_or(60);
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .build()
+        .unwrap_or_default();
+    let api = format!("https://api.telegram.org/bot{}", token);
+    let mut taken_back: u64 = 0;
+    info!("Keeping the Telegram webhook on {} (checked every {}s)", target, every);
+    loop {
+        let current = match client.get(format!("{}/getWebhookInfo", api)).send().await {
+            Ok(resp) => match resp.json::<serde_json::Value>().await {
+                Ok(info) if info["ok"].as_bool() == Some(true) => {
+                    Some(info["result"]["url"].as_str().unwrap_or("").to_string())
+                }
+                Ok(info) => {
+                    tracing::warn!(
+                        "Telegram getWebhookInfo refused: {}",
+                        info["description"].as_str().unwrap_or("no description")
+                    );
+                    None
+                }
+                Err(e) => {
+                    tracing::warn!("Telegram getWebhookInfo unreadable: {}", e.without_url());
+                    None
+                }
+            },
+            Err(e) => {
+                tracing::warn!("Could not check the Telegram webhook: {}", e.without_url());
+                None
+            }
+        };
+        if let Some(current) = current.filter(|c| *c != target) {
+            match client
+                .post(format!("{}/setWebhook", api))
+                .json(&serde_json::json!({ "url": target }))
+                .send()
+                .await
+            {
+                Ok(r) if r.status().is_success() => {
+                    if current.is_empty() {
+                        info!("Telegram webhook set to {}", target);
+                    } else {
+                        taken_back += 1;
+                        tracing::warn!(
+                            "Telegram webhook had been moved to '{}'; set back to {} ({} time(s) since start)",
+                            current,
+                            target,
+                            taken_back
+                        );
+                    }
+                }
+                Ok(r) => tracing::warn!("Telegram setWebhook answered {}", r.status()),
+                Err(e) => tracing::warn!("Telegram setWebhook failed: {}", e.without_url()),
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(every)).await;
+    }
 }
