@@ -6,12 +6,13 @@
 //! configured every call is refused: the API is never left open by accident.
 
 use axum::{
-    extract::Request,
+    extract::{ConnectInfo, Request},
     http::StatusCode,
     middleware::Next,
     response::{IntoResponse, Json, Response},
 };
 use serde_json::json;
+use std::net::SocketAddr;
 
 pub const HEADER: &str = "x-onef-key";
 const PREFIX: &str = "/api/onef/";
@@ -30,7 +31,7 @@ pub async fn require_onef_key(req: Request, next: Next) -> Response {
         return next.run(req).await;
     }
     let Some(expected) = configured_key() else {
-        return refuse("The 1F key is not configured on the server");
+        return refuse(&req, "The 1F key is not configured on the server");
     };
     let given = req
         .headers()
@@ -39,15 +40,22 @@ pub async fn require_onef_key(req: Request, next: Next) -> Response {
         .map(str::trim)
         .unwrap_or("");
     if given.is_empty() {
-        return refuse("X-OneF-Key header is required");
+        return refuse(&req, "X-OneF-Key header is required");
     }
     if !constant_time_eq(given.as_bytes(), expected.as_bytes()) {
-        return refuse("X-OneF-Key is not valid");
+        return refuse(&req, "X-OneF-Key is not valid");
     }
     next.run(req).await
 }
 
-fn refuse(message: &str) -> Response {
+/// Refused calls are logged, so a caller that still sends no key shows up.
+fn refuse(req: &Request, message: &str) -> Response {
+    let from = req
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|c| c.0.ip().to_string())
+        .unwrap_or_else(|| "?".into());
+    tracing::warn!("1F call refused ({}): {} {} from {}", message, req.method(), req.uri().path(), from);
     (
         StatusCode::UNAUTHORIZED,
         Json(json!({ "error": message, "detail": message })),
