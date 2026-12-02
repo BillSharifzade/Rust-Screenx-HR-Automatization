@@ -719,7 +719,11 @@ async fn main() -> anyhow::Result<()> {
             recruitment_backend::middleware::onef_key::require_onef_key,
         ))
         .layer(CorsLayer::permissive())
-        .layer(TraceLayer::new_for_http())
+        // Each request's log lines carry its method and path (never the query,
+        // which may hold tokens), so an error says which call it came from.
+        .layer(TraceLayer::new_for_http().make_span_with(|req: &axum::http::Request<axum::body::Body>| {
+            tracing::info_span!("request", method = %req.method(), path = %req.uri().path())
+        }))
         .layer(DefaultBodyLimit::max(50 * 1024 * 1024));
 
     let addr: SocketAddr = config.server_address.parse()?;
@@ -754,8 +758,11 @@ async fn keep_telegram_webhook() {
         .and_then(|s| s.trim().parse::<u64>().ok())
         .filter(|s| *s >= 15)
         .unwrap_or(60);
+    // A fresh connection per check: Telegram drops idle ones, and reusing a
+    // dropped one failed about one check in twelve.
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(20))
+        .pool_max_idle_per_host(0)
         .build()
         .unwrap_or_default();
     let api = format!("https://api.telegram.org/bot{}", token);

@@ -84,6 +84,12 @@ impl IntoResponse for Error {
             ),
         };
 
+        // A server-side failure is logged with its cause; the request's method
+        // and path come from the request span (see main.rs).
+        if status.is_server_error() {
+            tracing::error!("{}: {}", status, error_message);
+        }
+
         // `detail` is what 1F reads; `error` stays for the clients that read it.
         let body = Json(json!({ "error": error_message, "detail": error_message }));
         (status, body).into_response()
